@@ -1,0 +1,12 @@
+{
+  "name": "continuous-delivery",
+  "description": "The continuous-delivery Claude Code plugin, served from this folder.",
+  "owner": { "name": "owner" },
+  "plugins": [
+    {
+      "name": "continuous-delivery",
+      "source": "./",
+      "description": "Keeps each open task's state in .delivery/<task>/ so a later session can continue it."
+    }
+  ]
+}
