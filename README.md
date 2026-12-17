@@ -18,44 +18,44 @@ The hooks never write `active.md` or `decisions.md`.
 - `hooks/hooks.json`:
   - SessionStart — the rules, then, after compaction or resume, the session's task with its `active.md` and
     `decisions.md` (cut to fit Claude Code's output limit), otherwise the open tasks, newest first;
-  - UserPromptSubmit — the turn's start; holds the message for the journal, opens the task the user's command names,
-    and states the session's task;
-  - PostToolUse — on AskUserQuestion holds the answers for the journal; on the `task` skill binds the session and shows
-    the task's `active.md` and `decisions.md`; on Edit and Write binds a session with no task to the task whose files
-    it writes. Calls a subagent makes bind nothing;
-  - Stop — writes what the turn held to the journal of the task open at its end (a turn with none leaves nothing),
-    asks once to open a task when a turn changed the project without one, and warns when a turn leaves the task's
-    `active.md` or `decisions.md` it changed over 4000 characters;
+  - UserPromptSubmit — the turn's start; holds the message for the journal and gives its source, `prompt <time>`;
+  - UserPromptExpansion — opens the task the user's own `/continuous-delivery:task <name>` names;
+  - PostToolUse — on AskUserQuestion holds the answers for the journal and gives their source, `answer <time>`; on
+    the `task` skill binds the session and shows the task's `active.md` and `decisions.md`; on Edit and Write binds a
+    session with no task to the task whose files it writes. Calls a subagent makes bind nothing;
+  - Stop — writes what the turn held to the journal of the task open at its end, or of the one it left with `none`
+    (a turn with neither leaves nothing); asks once to open a task when a turn changed the project without one; warns
+    when a turn leaves the task's `active.md` or `decisions.md` it changed over 4000 characters;
   - PreCompact — names what the summary keeps;
   - PostCompact — appends the summary to the journal.
 - `continuous-delivery.mjs` — the hooks; `node --test continuous-delivery.test.mjs` runs its tests.
 
 A session's task is the one it opened, or, with none open, the one whose files it wrote itself: never the branch, the
 files it read, or files another session changed. Until the turn ends, its journal entries wait in the plugin's data,
-`${CLAUDE_PLUGIN_DATA}/sessions/`.
+`${CLAUDE_PLUGIN_DATA}/sessions/`, kept 30 days, as long as Claude Code keeps a session's transcript by default.
 
 The hooks see what a turn changed through `git status` against an index of the plugin's own, so they read only the
-changed files. In a large repository, `git config core.fsmonitor true` (macOS, Windows) also spares them a look at each
-unchanged file, and their time stops growing with the repository.
+changed files, and they keep only hashes, never a file's content. A turn's journal entry is stamped with the time the
+turn began: a task's files are shown with the number of turns that changed files after its `active.md` last changed.
+Changes made between turns count only while an agent of the session runs in the background. In a large repository,
+`git config core.fsmonitor true` (macOS, Windows) also spares the hooks a look at each unchanged file.
 
 ## Install
 
-The original lives in `~/.claude/plugins-local/continuous-delivery`. Needs Node and git:
+Needs Node and git, and read access to the private repository `re1gny/continuous-delivery`:
 
-```bash norun=installs into the user's own Claude Code
-claude plugin marketplace add ~/.claude/plugins-local/continuous-delivery
+```bash
+claude plugin marketplace add re1gny/continuous-delivery
 claude plugin install continuous-delivery@continuous-delivery --scope user
 ```
 
-Then turn it on in each project that should use it, from that project's folder (only your own, git-ignored
-`.claude/settings.local.json` changes):
+`--scope user` turns it on in every project; to turn it on in one project only, install it with `--scope local` from
+that project's folder (only your own, git-ignored `.claude/settings.local.json` changes). A new session picks it up.
 
-```bash norun=changes the user's local project settings
-claude plugin enable continuous-delivery@continuous-delivery --scope local
-```
+## Change
 
-`claude plugin enable continuous-delivery@continuous-delivery --scope user` turns it on in every project instead.
-A new session picks it up. Claude Code runs this plugin straight from this folder, not from a copy, so a change saved
-here reaches the next hook call of every session at once, while a session keeps the hook events it registered when it
-started. Try a change in a copy first:
-`claude --plugin-dir <copy> --settings '{"enabledPlugins":{"continuous-delivery@inline":true}}'`.
+Edit and test in a clone of the repository; a session started with
+`claude --plugin-dir <clone> --settings '{"enabledPlugins":{"continuous-delivery@inline":true}}'` runs the clone.
+Installed sessions run the version in `.claude-plugin/plugin.json`: raise it, push, then
+`claude plugin marketplace update continuous-delivery` and `claude plugin update continuous-delivery@continuous-delivery`;
+sessions started after that run the new version.
