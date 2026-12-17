@@ -836,16 +836,16 @@ test("the task's files are shown with the count of journaled turns that changed 
     t.task("alpha");
     t.run("SessionStart");
     t.bind("alpha");
-    const past = new Date(Date.now() - 3600 * 1000);
-    fs.utimesSync(path.join(t.dir("alpha"), "active.md"), past, past);
     t.turn(() => fs.writeFileSync(path.join(t.repo, "code.txt"), "v2\n"));
     t.turn(() => fs.writeFileSync(path.join(t.repo, "code.txt"), "v3\n"));
     assert.match(t.open("alpha"), /^This session's task: alpha \(.*\)\njournal\.md records 2 turns that changed files after active\.md last changed \(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC\)\.\n=== active\.md ===/);
+    const pause = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1100);
     t.turn(() => {
       fs.writeFileSync(path.join(t.repo, "code.txt"), "v4\n");
+      // active.md is brought up to date a second into the turn, and the turn ends a second after that
+      pause();
       t.task("alpha", "recorded");
-      // The turn ends in a later second than active.md was written
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1100);
+      pause();
     });
     assert.match(t.run("SessionStart", { source: "compact" }), /This session's task: alpha \(.*\)\n=== active\.md ===/);
   } finally {

@@ -372,7 +372,8 @@ function stateBlock(name, budget) {
   const active = readText(path.join(dir, "active.md")).trimEnd();
   const decisions = readText(path.join(dir, "decisions.md")).trimEnd() || "(none yet)";
   const since = fs.statSync(path.join(dir, "active.md"), { throwIfNoEntry: false })?.mtimeMs ?? 0;
-  const later = [...readText(path.join(dir, "journal.md")).matchAll(/^## (\S+) turn /gm)].filter((m) => Date.parse(m[1]) > since).length;
+  // The journal keeps whole seconds; a turn's first second counts, since no turn updates active.md within its first second
+  const later = [...readText(path.join(dir, "journal.md")).matchAll(/^## (\S+) turn /gm)].filter((m) => Date.parse(m[1]) >= Math.floor(since / 1000) * 1000).length;
   const top = [`This session's task: ${name} (${dir}/)`];
   if (later > 0) top.push(`journal.md records ${later} turn${later === 1 ? "" : "s"} that changed files after active.md last changed (${stamp(since)}).`);
   const [a, d] = shares([active.length, decisions.length], budget - top.join("\n").length - 100);
