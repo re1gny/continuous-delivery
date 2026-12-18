@@ -29,6 +29,8 @@ one copy.
 5. `journal.md` is written by hooks: the user's messages and answers, the files each turn changed, compaction
    summaries; not your conclusions. Do not edit it.
 6. Keep `active.md` and `decisions.md` within {LIMIT} characters each.
-7. Change `Done when` only with the user's agreement. When it holds, write the evidence into Now, then ask what moves
-   out of the folder (its `journal.md` is the only record of the user's messages); after a yes, move it out and delete
-   the folder.
+7. Change `Done when` only with the user's agreement. When it holds, write the evidence into Now, then ask whether to
+   close the task and which files move out of the folder (its `journal.md` is the only record of the user's messages);
+   propose no rules yet. Once the user agrees to close it, or asks for it, say so in Next and run the skill
+   `continuous-delivery:task-rules <name>` before deleting the folder or the task's worktree. When what the user
+   accepted is written, or there is nothing to propose, move out the agreed files and delete the folder.

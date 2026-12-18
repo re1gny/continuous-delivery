@@ -1,6 +1,6 @@
 {
   "name": "continuous-delivery",
   "description": "Keeps each open task's state in .delivery/<task>/ so a later session can continue it.",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "defaultEnabled": false
 }

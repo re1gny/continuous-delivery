@@ -15,6 +15,9 @@ The hooks never write `active.md` or `decisions.md`.
 - `process.md` — the rules SessionStart puts into every session.
 - `skills/task` — the skill that opens a task: the model calls it, or the user types `/continuous-delivery:task <name>`;
   `none` leaves the task.
+- `skills/task-rules` — the skill that runs when a task is closed, before its folder is deleted: from the journal it
+  proposes rules and skills worth keeping and writes only what the user accepts. `/continuous-delivery:task-rules <name>`
+  runs it on an open task too.
 - `hooks/hooks.json`:
   - SessionStart — the rules, then, after compaction or resume, the session's task with its `active.md` and
     `decisions.md` (cut to fit Claude Code's output limit), otherwise the open tasks, newest first;
