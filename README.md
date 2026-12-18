@@ -59,3 +59,10 @@ Edit and test in a clone of the repository; a session started with
 Installed sessions run the version in `.claude-plugin/plugin.json`: raise it, push, then
 `claude plugin marketplace update continuous-delivery` and `claude plugin update continuous-delivery@continuous-delivery`;
 sessions started after that run the new version.
+
+`python3 tests/live/scenarios.py [name ...]` checks the clone in real Claude Code sessions, all scenarios or the named
+ones (`grep 'want("' tests/live/scenarios.py` lists them): `claude -p`, and a pseudo-terminal where the user types a
+command or answers a question. Each runs in a throwaway repository on your subscription, haiku unless `CD_MODEL` names
+another model. It accepts the folder-trust prompt, so `~/.claude.json` keeps an entry per run folder. When all pass it
+removes the run folders, their transcripts and the plugin data of these sessions; otherwise it keeps them and prints
+where.

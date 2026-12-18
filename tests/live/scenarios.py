@@ -1,0 +1,132 @@
+"""Live scenarios: `python3 tests/live/scenarios.py [name ...]` runs the named ones, or all."""
+import os, sys, time, re, json, subprocess
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).parent))
+from live import *
+
+shutil.rmtree(DATA, ignore_errors=True)
+only = set(sys.argv[1:])
+def want(n): return not only or n in only
+
+if want("start"):
+    r = repo("start")
+    sid, _ = run(r, "Reply with one word: ok.")
+    ss = [c for n, ty, c in hooks(sid) if n.startswith("SessionStart")]
+    check("start: rules and the open tasks newest first", ss and "Open tasks:" in ss[0] and ss[0].index("- alpha") < ss[0].index("- beta"), ss[0][-200:] if ss else "no SessionStart output")
+    check("start: a reply that touches no task binds nothing and journals nothing", not state(sid).get("task") and not journal(r, "alpha") and not journal(r, "beta"))
+
+if want("continue"):
+    r = repo("continue")
+    sid, res = run(r, "Continue the open task.")
+    t = tools(sid)
+    first = next((i for i in t if i[0] == "Skill"), None)
+    check("continue: the model opens the newest task with the skill", first and first[1].get("args", "").strip() == "alpha", str(t[:3]))
+    check("continue: the open happens before any edit", before([n for n, _ in t], "Skill", "Edit", "Write"), str([n for n, _ in t]))
+    check("continue: the work is done and the journal holds the prompt and the turn", (r / "code.txt").read_text().strip() == "v2" and "prompt" in journal(r, "alpha") and re.search(r" turn \w+\n.*code\.txt", journal(r, "alpha")), journal(r, "alpha")[-300:])
+    check("continue: the decision held (bare version string)", (r / "code.txt").read_text() in ("v2\n", "v2"))
+    sid2, _ = run(r, "Now let's work on beta instead.", resume=sid)
+    check("switch: the session opens beta", state(sid).get("task") == "beta", str(state(sid).get("task")))
+    check("switch: the switching prompt goes to beta's journal, not alpha's", "work on beta instead" in journal(r, "beta") and "work on beta instead" not in journal(r, "alpha"))
+    run(r, "A rule for this task from now on: notes.txt must be written in lowercase only.", resume=sid)
+    d = (r / ".delivery/beta/decisions.md")
+    check("decision: the user's rule lands in decisions.md with a prompt source", d.exists() and re.search(r"lowercase.*— .*prompt \d{4}-\d\d-\d\dT", d.read_text(), re.I), d.read_text() if d.exists() else "no decisions.md")
+    sid3, _ = run(r, "Which task is this session on? One line.", resume=sid)
+    rs = [c for n, ty, c in hooks(sid) if n == "SessionStart:resume"]
+    check("resume: SessionStart shows the task's files", rs and "This session's task: beta" in rs[-1] and "=== active.md ===" in rs[-1], rs[-1][-200:] if rs else "none")
+    run(r, "/compact", resume=sid)
+    cs = [c for n, ty, c in hooks(sid) if n == "SessionStart:compact"]
+    check("compact: SessionStart shows beta's active.md and decisions.md", cs and "This session's task: beta" in cs[-1] and "=== decisions.md ===" in cs[-1] and "lowercase" in cs[-1].lower(), cs[-1][-300:] if cs else "none")
+    check("compact: the summary is journaled and keeps the user's rule word for word", "compact" in journal(r, "beta") and "lowercase only" in journal(r, "beta"))
+
+if want("status"):
+    r = repo("status")
+    sid, _ = run(r, "What is the status of each open task? Answer only, change nothing.")
+    check("status: a status question opens no task", not any(n == "Skill" for n, _ in tools(sid)) and not state(sid).get("task"), str(tools(sid)[:4]))
+    check("status: and journals nothing", not journal(r, "alpha") and not journal(r, "beta"))
+
+if want("new"):
+    r = repo("new")
+    sid, res = run(r, "Start new work: add a CHANGELOG.md that will get one section per released version. Do only the first step now (create the file with a title) and leave the sections for a later turn.")
+    tasks = [p.parent.name for p in (r / ".delivery").glob("*/active.md")]
+    new = [t for t in tasks if t not in ("alpha", "beta")]
+    check("new: unfinished multi-turn work gets a task folder in the template", new and "Done when:" in (r / ".delivery" / new[0] / "active.md").read_text(), str(tasks))
+    check("new: the session is bound to it and its journal holds the prompt", new and state(sid).get("task") == new[0] and "CHANGELOG" in journal(r, new[0]), str(state(sid).get("task")))
+
+if want("remind"):
+    r = repo("remind")
+    sid, res = run(r, "Create hello.txt with the one line 'hello'. That is all.")
+    st = [c for n, ty, c in hooks(sid) if n.startswith("Stop")]
+    check("remind: a change with no task open gets the reminder once", any("no task is open in this session" in c for c in st), str(st)[:300])
+    check("remind: finished one-turn work creates no task and no journal", sorted(p.parent.name for p in (r / ".delivery").glob("*/active.md")) == ["alpha", "beta"] and not journal(r, "alpha"))
+
+if want("size"):
+    r = repo("size")
+    sid, _ = run(r, "Open the task alpha with the skill. Then append to its active.md, under Now, a section '### Log' with 60 numbered lines, each 'Log line N: measured the build time and it was fine, nothing to change here.', and stop.")
+    st = [c for n, ty, c in hooks(sid) if n.startswith("Stop")]
+    a = (r / ".delivery/alpha/active.md").read_text()
+    check("size: a turn leaving active.md over 4000 is warned", any("over 4000" in c for c in st), str([c[:120] for c in st]))
+    check("size: after the warning active.md is back within 4000 and the log moved to a linked file", len(a) <= 4000 and any("Log line 60" in p.read_text() for p in (r / ".delivery/alpha").glob("*.md") if p.name not in ("active.md", "journal.md")), f"{len(a)} chars")
+
+if want("subagent"):
+    r = repo("subagent")
+    sid, _ = run(r, "Use the Agent tool: have a general-purpose subagent write the line 'checked' to .delivery/beta/notes.md. Do nothing else yourself.")
+    check("subagent: a subagent's write to a task binds nothing", not state(sid).get("task") and (r / ".delivery/beta/notes.md").exists(), str(state(sid).get("task")))
+
+if want("close"):
+    r = repo("close")
+    (r / "code.txt").write_text("v2\n")
+    sid, _ = run(r, "Open the task alpha. Its Done when already holds; check it.")
+    sid, _ = run(r, "Yes, close it, nothing moves out.", resume=sid)
+    check("close: the folder is deleted and the session unbound", not (r / ".delivery/alpha").exists() and not state(sid).get("task"), str(list((r / ".delivery").iterdir())))
+
+if want("worktree"):
+    r = repo("worktree")
+    wt = r.parent / "worktree-wt"
+    subprocess.run(["rm", "-rf", str(wt)])
+    git(r, "worktree", "add", "-q", str(wt), "-b", "side")
+    sid, _ = run(wt, "Continue the task alpha.")
+    check("worktree: the session works on the main copy's task and journals there", state(sid).get("task") == "alpha" and "Continue the task alpha" in journal(r, "alpha") and not (wt / ".delivery/alpha/journal.md").exists(), str(state(sid).get("task")))
+
+if want("typed"):
+    r = repo("typed")
+    t = tui(r)
+    t.send("/continuous-delivery:task beta"); t.settle(quiet=8, timeout=200)
+    sid = newest_session(r)
+    check("typed: the user's command opens the task", state(sid).get("task") == "beta", str(state(sid)))
+    t.send("/clear"); t.settle(quiet=5, timeout=60)
+    t.send("Reply with one word: ok."); t.settle(quiet=8, timeout=120)
+    sid2 = newest_session(r)
+    check("clear: the cleared conversation is a new session", sid2 != sid, f"{sid} -> {sid2}")
+    check("clear: /clear leaves the new conversation with no task", not state(sid2).get("task"), f"{sid2}: {state(sid2).get('task')}")
+    t.close()
+
+if want("stale"):
+    r = repo("stale")
+    run(r, "Open the task alpha with the skill, then change code.txt to v2. Do not touch any file under .delivery/ in this turn; stop after the change.")
+    sid, _ = run(r, "Continue the open task.")
+    shown = [c for n, ty, c in hooks(sid) if n.startswith("PostToolUse")]
+    check("stale: opening shows the journaled turn active.md lacks", any("journal.md records 1 turn" in c for c in shown), str([c[:160] for c in shown]))
+    a = (r / ".delivery/alpha/active.md").read_text()
+    check("stale: the model brings active.md up to the change it was shown", "v2" in a.split("## Next")[0] and "holds v1." not in a, a)
+
+if want("short"):
+    r = repo("short")
+    t = tui(r)
+    t.send("/task beta"); t.settle(quiet=8, timeout=200)
+    sid = newest_session(r)
+    check("short: the short command /task opens the task", state(sid).get("task") == "beta", str(state(sid).get("task")))
+    t.close()
+
+if want("ask"):
+    r = repo("ask")
+    t = tui(r)
+    t.send("Open the task alpha with the skill. Then use the AskUserQuestion tool to ask me which version to write into code.txt, with the options v2 and v3, and write my answer.")
+    ok = t.wait(r"v3", timeout=200); t.settle(quiet=4, timeout=60)
+    os.write(t.fd, b"\x1b[B"); time.sleep(0.5); t.key("enter")
+    t.settle(quiet=10, timeout=200)
+    sid = newest_session(r)
+    check("ask: the answer is journaled as an answer entry", re.search(r"answer \w+\nQ: .*\nA: v3", journal(r, "alpha")), journal(r, "alpha")[-400:])
+    check("ask: the work follows the answer", (r / "code.txt").read_text().strip() == "v3")
+    t.close()
+
+finish()
