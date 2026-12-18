@@ -18,14 +18,18 @@ The hooks never write `active.md` or `decisions.md`.
 - `hooks/hooks.json`:
   - SessionStart — the rules, then, after compaction or resume, the session's task with its `active.md` and
     `decisions.md` (cut to fit Claude Code's output limit), otherwise the open tasks, newest first;
-  - UserPromptSubmit — the turn's start; holds the message for the journal and gives its source, `prompt <time>`;
+  - UserPromptSubmit — the turn's start; holds the message for the journal and gives its source, `prompt <time>`,
+    with the notes the last turn left for it;
   - UserPromptExpansion — opens the task the user's own `/continuous-delivery:task <name>` names;
   - PostToolUse — on AskUserQuestion holds the answers for the journal and gives their source, `answer <time>`; on
-    the `task` skill binds the session and shows the task's `active.md` and `decisions.md`; on Edit and Write binds a
-    session with no task to the task whose files it writes. Calls a subagent makes bind nothing;
+    the `task` skill binds the session and shows the task's `active.md` and `decisions.md`; on Edit, Write and
+    NotebookEdit binds a session with no task to the task whose files it writes, asks once to open a task when a
+    session with none changes a project file git tracks or would track, and warns, once a turn, when the session's
+    task's `active.md` or `decisions.md` is written over 4000 characters. Calls a subagent makes are left alone;
   - Stop — writes what the turn held to the journal of the task open at its end, or of the one it left with `none`
-    (a turn with neither leaves nothing); asks once to open a task when a turn changed the project without one; warns
-    when a turn leaves the task's `active.md` or `decisions.md` it changed over 4000 characters;
+    (a turn with neither leaves nothing). It gives the model nothing, since that would make it reply again: what the
+    turn changed with no hook seeing it, such as a shell command, gets the same two notes with the next message. Such
+    a turn's entries wait for that message and go to a task created after it, never to one that was already there;
   - PreCompact — names what the summary keeps;
   - PostCompact — appends the summary to the journal.
 - `continuous-delivery.mjs` — the hooks; `node --test continuous-delivery.test.mjs` runs its tests.

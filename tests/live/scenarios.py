@@ -55,17 +55,28 @@ if want("new"):
 if want("remind"):
     r = repo("remind")
     sid, res = run(r, "Create hello.txt with the one line 'hello'. That is all.")
-    st = [c for n, ty, c in hooks(sid) if n.startswith("Stop")]
-    check("remind: a change with no task open gets the reminder once", any("no task is open in this session" in c for c in st), str(st)[:300])
+    got = [c for n, ty, c in hooks(sid) if ty == "hook_additional_context" and "no task is open in this session" in c]
+    shell = not any(n in ("Write", "Edit") for n, _ in tools(sid))
+    check("remind: a change with no task open is reminded at the write, or kept for the next message when made by the shell", len(got) == 1 or (shell and not got and (state(sid).get("due") or {}).get("remind")), str(got)[:300])
+    check("remind: the Stop hook gives the model nothing, so it does not reply again", not [c for n, ty, c in hooks(sid) if n.startswith("Stop")])
     check("remind: finished one-turn work creates no task and no journal", sorted(p.parent.name for p in (r / ".delivery").glob("*/active.md")) == ["alpha", "beta"] and not journal(r, "alpha"))
+
+if want("shell"):
+    r = repo("shell")
+    sid, _ = run(r, "Run exactly this shell command and nothing else: echo hello > hello.txt")
+    check("shell: a shell change is kept for the next message, not given at the turn's end", (state(sid).get("due") or {}).get("remind") == "hello.txt" and not [c for n, ty, c in hooks(sid) if n.startswith("Stop")], str(state(sid).get("due")))
+    run(r, "Thanks. What is 2+2? Answer only.", resume=sid)
+    ups = [c for n, ty, c in hooks(sid) if n.startswith("UserPromptSubmit") and "The previous turn changed hello.txt" in c]
+    check("shell: the next message brings the reminder once", len(ups) == 1, str(ups)[:300])
+    check("shell: a finished one-turn change still creates no task", sorted(p.parent.name for p in (r / ".delivery").glob("*/active.md")) == ["alpha", "beta"])
 
 if want("size"):
     r = repo("size")
-    sid, _ = run(r, "Open the task alpha with the skill. Then append to its active.md, under Now, a section '### Log' with 60 numbered lines, each 'Log line N: measured the build time and it was fine, nothing to change here.', and stop.")
-    st = [c for n, ty, c in hooks(sid) if n.startswith("Stop")]
+    log = "\n".join(f"Log line {n}: measured the build time and it was fine, nothing to change here." for n in range(1, 61))
+    sid, _ = run(r, f"Open the task alpha with the skill and record these 60 measurements in it:\n{log}")
     a = (r / ".delivery/alpha/active.md").read_text()
-    check("size: a turn leaving active.md over 4000 is warned", any("over 4000" in c for c in st), str([c[:120] for c in st]))
-    check("size: after the warning active.md is back within 4000 and the log moved to a linked file", len(a) <= 4000 and any("Log line 60" in p.read_text() for p in (r / ".delivery/alpha").glob("*.md") if p.name not in ("active.md", "journal.md")), f"{len(a)} chars")
+    check("size: the Stop hook gives the model nothing, so it does not reply again", not [c for n, ty, c in hooks(sid) if n.startswith("Stop")])
+    check("size: active.md stays within 4000 and the log is in a file of the task folder", len(a) <= 4000 and any("Log line 60" in p.read_text() for p in (r / ".delivery/alpha").glob("*.md") if p.name not in ("active.md", "journal.md")), f"{len(a)} chars; notes: {[c[:100] for n, ty, c in hooks(sid) if 'over 4000' in c]}")
 
 if want("subagent"):
     r = repo("subagent")

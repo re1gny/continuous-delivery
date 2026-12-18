@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Hooks of the continuous-delivery plugin: SessionStart, UserPromptSubmit, UserPromptExpansion (the `task` command),
-// PostToolUse (AskUserQuestion, the `task` skill, Edit and Write), Stop, PreCompact, PostCompact.
+// PostToolUse (AskUserQuestion, the `task` skill, Edit, Write and NotebookEdit), Stop, PreCompact, PostCompact.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -17,7 +17,8 @@ const LOCK_MS = 10 * 60 * 1000;
 const OUTPUT_CAP = 9_500;
 const STATE_LIMIT = 4_000;
 const SKILL = "continuous-delivery:task";
-const EDITS = ["Edit", "Write", "MultiEdit"];
+const EDITS = ["Edit", "Write", "NotebookEdit"];
+const STATE_FILES = ["active.md", "decisions.md"];
 
 function git(dir, args, env = {}, input) {
   return execFileSync("git", ["-C", dir, ...args], {
@@ -293,23 +294,19 @@ const real = (file) => {
 
 const event = process.argv[2];
 const input = readInput();
-// A subagent's calls and edits outside a task folder never bind the session: leave before any git call
+const written = String(input.tool_input?.file_path ?? input.tool_input?.notebook_path ?? "");
+// A subagent's calls bind nothing and get no notes: leave before any git call
 if (event === "PostToolUse" && input.tool_name !== "AskUserQuestion") {
-  const ours =
-    input.tool_name === "Skill"
-      ? input.tool_input?.skill === SKILL
-      : EDITS.includes(input.tool_name) && /[\\/]\.delivery[\\/][^\\/]+[\\/]/.test(String(input.tool_input?.file_path ?? ""));
+  const ours = input.tool_name === "Skill" ? input.tool_input?.skill === SKILL : EDITS.includes(input.tool_name);
   if (input.agent_id || !ours) process.exit(0);
 }
 if (event === "UserPromptExpansion" && input.command_name !== SKILL) process.exit(0);
-const projectDir = process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
 const dataDir = process.env.CLAUDE_PLUGIN_DATA;
 if (!dataDir) process.exit(0);
-const root = rootOf(projectDir);
-const wc = workingCopyOf(input.cwd, projectDir);
 const session = input.session_id || "unknown";
 const stateFile = path.join(dataDir, "sessions", `${session}.json`);
 const heldFile = path.join(dataDir, "sessions", `${session}.held`);
+const keptFile = path.join(dataDir, "sessions", `${session}.kept`);
 fs.mkdirSync(path.dirname(stateFile), { recursive: true });
 const readState = () => {
   try {
@@ -319,6 +316,13 @@ const readState = () => {
   }
 };
 const state = readState();
+// A write outside the task folders matters only to a session that has no task and has not been reminded
+if (event === "PostToolUse" && EDITS.includes(input.tool_name) && !/[\\/]\.delivery[\\/][^\\/]+[\\/]/.test(written) && (state.task || state.left || state.reminded)) {
+  process.exit(0);
+}
+const projectDir = process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
+const root = rootOf(projectDir);
+const wc = workingCopyOf(input.cwd, projectDir);
 // Hooks of one session can run at once (SessionStart and PostCompact after a compaction): a reader sees a whole file
 const save = () => {
   const tmp = `${stateFile}.${process.pid}.tmp`;
@@ -332,6 +336,45 @@ const snapshot = (open = tasks(root)) => ({
   sizes: Object.fromEntries(open.map((t) => [t.name, t.sizes])),
 });
 const taskDir = (name) => path.join(root, ".delivery", name);
+const opening = () => `open it with the skill ${SKILL}, or first create ${root}/.delivery/<name>/active.md in the form the rules give`;
+const sizeNote = (name, file, size) =>
+  `${taskDir(name)}/${file} has ${size} characters, over ${STATE_LIMIT}: keep only what holds now and move the rest to a ` +
+  "file in the task folder, linked from Files.";
+
+/** Applies `change` to the session's state as saved, one hook at a time: parallel tool calls run their hooks at once */
+function locked(change) {
+  const lock = `${stateFile}.lock`;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    try {
+      fs.writeFileSync(lock, "", { flag: "wx" });
+      break;
+    } catch {
+      if (Date.now() - (fs.statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? Date.now()) > 5000) fs.rmSync(lock, { force: true });
+      sleep(20);
+    }
+  }
+  try {
+    for (const key of Object.keys(state)) delete state[key];
+    Object.assign(state, readState());
+    const out = change();
+    save();
+    return out;
+  } finally {
+    fs.rmSync(lock, { force: true });
+  }
+}
+
+/** `file` relative to the working copy when it is a project file git sees: inside it, outside `.delivery`, not ignored */
+function projectFile(file) {
+  const rel = path.relative(fs.realpathSync(wc), real(file));
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel) || rel.split(path.sep)[0] === ".delivery") return null;
+  try {
+    git(wc, ["check-ignore", "-q", "--", rel]);
+    return null;
+  } catch (e) {
+    return e.status === 1 ? rel : null;
+  }
+}
 const capped = (text) => (text.length > OUTPUT_CAP ? `${text.slice(0, OUTPUT_CAP - 40)}\n[… cut at the hook output limit]` : text);
 const context = (hookEventName, text) =>
   process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName, additionalContext: capped(text) } })}\n`);
@@ -414,10 +457,9 @@ if (event === "SessionStart") {
   prune(dataDir);
   const source = input.source ?? "startup";
   if (source === "startup" || source === "clear") {
-    state.task = undefined;
-    state.left = undefined;
-    state.reminded = false;
+    for (const key of ["task", "left", "reminded", "due", "kept", "noted"]) state[key] = undefined;
     drop();
+    fs.rmSync(keptFile, { force: true });
   }
   const open = tasks(root);
   const gone = lost(open);
@@ -438,6 +480,18 @@ if (event === "SessionStart") {
 } else if (event === "UserPromptSubmit") {
   const open = tasks(root);
   const lines = [lost(open)].filter(Boolean);
+  // Notes on what the last turn changed where no hook saw it, such as shell writes, at their state now
+  const due = state.due ?? {};
+  state.due = undefined;
+  if (due.remind && !state.task) {
+    lines.push(`The previous turn changed ${due.remind} and no task is open in this session. If any of that work is left for later, it needs a task: ${opening()}.`);
+    if (state.kept) state.kept.delivered = true;
+  }
+  const bound = open.find((t) => t.name === state.task);
+  for (const file of due.size ?? []) {
+    const size = bound?.sizes[STATE_FILES.indexOf(file)];
+    if (size > STATE_LIMIT) lines.push(sizeNote(bound.name, file, size));
+  }
   if (!state.start || state.start.fp == null || state.settled) {
     state.start = snapshot(open);
     state.settled = false;
@@ -471,34 +525,35 @@ if (event === "SessionStart") {
     hold({ t, kind: "answer", body });
     if (state.task || open.length > 0) context("PostToolUse", `These answers' source: \`answer ${utc(t)}\`.`);
   } else if (input.tool_name === "Skill") {
-    context("PostToolUse", openTask(taskArg(input.tool_input?.args, open), open));
-    save();
-  } else if (!state.task) {
-    // A session with no task that writes a task's files works on that task
-    const [name, ...rest] = path.relative(real(path.join(root, ".delivery")), real(String(input.tool_input.file_path))).split(path.sep);
-    if (rest.length > 0 && open.some((t) => t.name === name)) {
-      // Writes made at once each run this hook: they bind one at a time, each reading what the one before saved
-      const lock = `${stateFile}.lock`;
-      for (let attempt = 0; attempt < 100; attempt += 1) {
-        try {
-          fs.writeFileSync(lock, "", { flag: "wx" });
-          break;
-        } catch {
-          if (Date.now() - (fs.statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? Date.now()) > 5000) fs.rmSync(lock, { force: true });
-          sleep(20);
+    context("PostToolUse", locked(() => openTask(taskArg(input.tool_input?.args, open), open)));
+  } else {
+    const notes = locked(() => {
+      const out = [];
+      const [name, ...rest] = path.relative(real(path.join(root, ".delivery")), real(written)).split(path.sep);
+      const task = rest.length > 0 && open.some((t) => t.name === name) ? name : undefined;
+      if (task && !state.task) {
+        // A session with no task that writes a task's files works on that task
+        state.task = task;
+        out.push(`This session's task: ${task} (${taskDir(task)}/), whose files it writes.`);
+      }
+      if (task && task === state.task && rest.length === 1 && STATE_FILES.includes(rest[0]) && !(state.noted ?? []).includes(rest[0])) {
+        const size = readText(written).length;
+        if (size > STATE_LIMIT) {
+          state.noted = [...(state.noted ?? []), rest[0]];
+          out.push(sizeNote(task, rest[0], size));
         }
       }
-      try {
-        Object.assign(state, readState());
-        if (!state.task) {
-          state.task = name;
-          save();
-          context("PostToolUse", `This session's task: ${name} (${taskDir(name)}/), whose files it writes.`);
-        }
-      } finally {
-        fs.rmSync(lock, { force: true });
+      const changed = task || state.task || state.left || state.reminded ? null : projectFile(written);
+      if (changed) {
+        state.reminded = true;
+        out.push(
+          `${changed} was changed and no task is open in this session. If any of the work asked for is left for a later ` +
+            `turn, it needs a task: ${opening()}. Work all done in this turn needs none.`,
+        );
       }
-    }
+      return out;
+    });
+    if (notes.length > 0) context("PostToolUse", notes.join("\n\n"));
   }
 } else if (event === "Stop") {
   const open = tasks(root);
@@ -517,40 +572,43 @@ if (event === "SessionStart") {
   const changed = paths === null || paths.length > 0;
   // Stamped with the turn's start, so that a turn is known to have begun after active.md last changed
   if (changed) hold({ t: start?.t ?? Date.now(), kind: "turn", body: listed(paths) });
-  const notes = [];
-  if (!input.stop_hook_active) {
-    const gone = Object.keys(start?.sizes ?? {}).filter((n) => !names.includes(n));
-    if (changed && !state.task && !state.left && !state.reminded && gone.length === 0) {
-      state.reminded = true;
-      notes.push(
-        `This turn changed ${listed(paths)} and no task is open in this session. If any of the work asked for is left ` +
-          `for a later turn, it needs a task: open it with the skill ${SKILL}, or first create ` +
-          `${root}/.delivery/<name>/active.md in the form the rules give. Work all done in this turn needs none.`,
-      );
-    }
-    const task = open.find((t) => t.name === state.task);
-    if (task) {
-      ["active.md", "decisions.md"].forEach((file, i) => {
-        if (task.sizes[i] > STATE_LIMIT && task.sizes[i] !== start?.sizes?.[task.name]?.[i]) {
-          notes.push(
-            `${taskDir(task.name)}/${file} has ${task.sizes[i]} characters, over ${STATE_LIMIT}: keep only what holds now ` +
-              "and move the rest to a file in the task folder, linked from Files.",
-          );
-        }
-      });
+  // What the hooks did not note during the turn is noted with the next message: the Stop hook says nothing, since its
+  // words would make the model reply again
+  const gone = Object.keys(start?.sizes ?? {}).filter((n) => !names.includes(n));
+  const remind = changed && !state.task && !state.left && !state.reminded && gone.length === 0 ? listed(paths) : undefined;
+  if (remind) state.reminded = true;
+  const bound = open.find((t) => t.name === state.task);
+  const grown = bound
+    ? STATE_FILES.filter((file, i) => bound.sizes[i] > STATE_LIMIT && bound.sizes[i] !== start?.sizes?.[bound.name]?.[i] && !(state.noted ?? []).includes(file))
+    : [];
+  const size = [...new Set([...(state.due?.size ?? []), ...grown])];
+  state.due = state.due?.remind || remind || size.length > 0 ? { remind: state.due?.remind ?? remind, size } : undefined;
+  // A turn's entries go to the task open when it ends, or to the one it left with `none`. A turn reminded at its end
+  // keeps them for a task created after the reminder; any other turn with neither leaves no trace
+  const target = state.task ?? state.left;
+  if (state.kept) {
+    if (target && names.includes(target) && !state.kept.tasks.includes(target)) fs.writeFileSync(heldFile, readText(keptFile) + readText(heldFile));
+    if (target || state.kept.delivered) {
+      fs.rmSync(keptFile, { force: true });
+      state.kept = undefined;
     }
   }
-  // A turn's entries go to the task open when it ends, or to the one it left with `none`; else it leaves no trace
-  const target = state.task ?? state.left;
   if (target && names.includes(target)) flush(target);
-  else if (notes.length === 0) drop();
+  else if (state.kept) {
+    // The reminded turn, continued by another Stop hook before the reminder was given
+    fs.appendFileSync(keptFile, readText(heldFile));
+    drop();
+  } else if (remind && fs.existsSync(heldFile)) {
+    fs.renameSync(heldFile, keptFile);
+    state.kept = { tasks: names };
+  } else drop();
   state.left = undefined;
+  state.noted = undefined;
   state.crons = (input.session_crons ?? []).map((c) => String(c?.prompt ?? "").trim()).filter(Boolean);
   state.start = { fp: now, t: Date.now(), wc, sizes: Object.fromEntries(open.map((t) => [t.name, t.sizes])) };
   // What an agent still running changes before the next message belongs to the next turn; other changes between turns do not
   state.settled = !(input.background_tasks ?? []).some((b) => /agent|workflow|teammate/i.test(String(b?.type ?? b?.kind ?? "")));
   save();
-  if (notes.length > 0) context("Stop", notes.join("\n\n"));
 } else if (event === "PreCompact") {
   const file = (name) => (state.task ? `${taskDir(state.task)}/${name}` : `a task's ${name}`);
   process.stdout.write(

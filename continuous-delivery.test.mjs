@@ -36,10 +36,20 @@ function setup() {
     fs.writeFileSync(path.join(dir(name), "active.md"), `# ${name}\nDone when: ${done}\n## Now\n${body}## Next\n## Files\n`);
   };
   const journal = (name) => fs.readFileSync(path.join(dir(name), "journal.md"), "utf8");
+  /** What the hooks tell the model with the user's next message, besides the message's source */
+  const next = (session = "s1", cwd = repo) =>
+    remind(run("UserPromptSubmit", { prompt: "next message" }, cwd, session))
+      .split("\n")
+      .filter((l) => !/^This message's source: /.test(l))
+      .join("\n");
+  /** A turn, then the user's next message answered without changes: what that message brings about the turn */
   const turn = (fn, extra = {}, cwd = repo, session = "s1", prompt = "go on") => {
     run("UserPromptSubmit", { prompt }, cwd, session);
     fn();
-    return remind(run("Stop", extra, cwd, session));
+    assert.equal(run("Stop", extra, cwd, session), "", "the Stop hook never makes the model reply again");
+    const told = next(session, cwd);
+    assert.equal(run("Stop", extra, cwd, session), "");
+    return told;
   };
   /** The model opening a task with the plugin's skill */
   const open = (name, session = "s1", extra = {}) =>
@@ -61,7 +71,7 @@ function setup() {
   };
   /** The bodies of the journal's turn entries */
   const turns = (name) => [...journal(name).matchAll(/^## \S+ turn s1\n([^]*?)\n\n/gm)].map((m) => m[1]);
-  return { base, repo, data, g, run, runAsync, remind, dir, task, journal, turn, open, bind, write, bound, typed, turns, cleanup: () => fs.rmSync(base, { recursive: true, force: true }) };
+  return { base, repo, data, g, run, runAsync, remind, dir, task, journal, next, turn, open, bind, write, bound, typed, turns, cleanup: () => fs.rmSync(base, { recursive: true, force: true }) };
 }
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -93,7 +103,7 @@ test("a change in a session without a task is reminded once, with the active.md 
   try {
     t.run("SessionStart");
     const first = t.turn(() => fs.writeFileSync(path.join(t.repo, "code.txt"), "v2\n"));
-    assert.match(first, /^This turn changed code\.txt and no task is open in this session\. .*open it with the skill continuous-delivery:task, or first create .*\/\.delivery\/<name>\/active\.md in the form the rules give\. Work all done in this turn needs none\.$/s);
+    assert.match(first, /^The previous turn changed code\.txt and no task is open in this session\. If any of that work is left for later, it needs a task: open it with the skill continuous-delivery:task, or first create .*\/\.delivery\/<name>\/active\.md in the form the rules give\.$/s);
     assert.equal(t.turn(() => fs.writeFileSync(path.join(t.repo, "code.txt"), "v3\n")), "");
   } finally {
     t.cleanup();
@@ -170,7 +180,7 @@ test("a session with no task that writes a task's files itself works on that tas
     t.task("beta");
     t.run("SessionStart");
     t.run("UserPromptSubmit", { prompt: "note it" });
-    assert.equal(t.write(path.join(t.repo, "code.txt"), "v2\n"), "");
+    assert.match(t.write(path.join(t.repo, "code.txt"), "v2\n"), /^code\.txt was changed and no task is open in this session\. /);
     assert.equal(t.write(path.join(t.dir("beta"), "notes.md"), "x\n", "s1", { agent_id: "a1" }), "");
     assert.equal(t.write(path.join(t.repo, ".delivery", "loose.md"), "x\n"), "");
     assert.match(t.write(path.join(t.dir("alpha"), "active.md"), "# alpha\nDone when: x\n## Now\n## Next\n## Files\n"), /^This session's task: alpha \(.*\/\.delivery\/alpha\/\), whose files it writes\.$/);
@@ -464,18 +474,21 @@ test("closing the session's task drops what waited for its journal and recreates
   }
 });
 
-test("a turn continued by a stop hook prints nothing and records its own changes; the next turn starts fresh", () => {
+test("a turn another Stop hook continues records its own changes; its reminder and entries wait for the next message", () => {
   const t = setup();
   try {
     t.task("alpha");
     t.run("SessionStart");
-    t.run("UserPromptSubmit", { prompt: "change it" });
+    t.run("UserPromptSubmit", { prompt: "start the changelog" });
     fs.writeFileSync(path.join(t.repo, "code.txt"), "v2\n");
-    assert.notEqual(t.remind(t.run("Stop")), "");
+    assert.equal(t.run("Stop"), "");
     fs.writeFileSync(path.join(t.repo, "more.txt"), "x\n");
-    t.open("alpha");
     assert.equal(t.run("Stop", { stop_hook_active: true }), "");
-    assert.match(t.journal("alpha"), /prompt s1\nchange it\n\n## \S+ turn s1\ncode\.txt\n\n## \S+ turn s1\nmore\.txt\n\n$/);
+    assert.match(t.next(), /^The previous turn changed code\.txt and no task is open/);
+    t.task("changelog");
+    t.open("changelog");
+    t.run("Stop");
+    assert.match(t.journal("changelog"), /prompt s1\nstart the changelog\n\n## \S+ turn s1\ncode\.txt\n\n## \S+ turn s1\nmore\.txt\n\n## \S+ prompt s1\nnext message\n\n$/);
     assert.equal(t.turn(() => {}), "");
   } finally {
     t.cleanup();
@@ -555,7 +568,7 @@ test("a turn that moves into another working copy is not judged; the next one is
     t.run("SessionStart");
     t.run("UserPromptSubmit", { prompt: "go" });
     assert.equal(t.run("Stop", {}, wt), "");
-    assert.match(t.turn(() => fs.writeFileSync(path.join(wt, "code.txt"), "side\n"), {}, wt), /This turn changed code\.txt/);
+    assert.match(t.turn(() => fs.writeFileSync(path.join(wt, "code.txt"), "side\n"), {}, wt), /The previous turn changed code\.txt/);
   } finally {
     t.cleanup();
   }
@@ -571,7 +584,8 @@ test("a start snapshot whose tree is gone still gives a verdict, without naming 
     state.start.fp = "0123456789abcdef0123456789abcdef01234567";
     fs.writeFileSync(file, JSON.stringify(state));
     fs.writeFileSync(path.join(t.repo, "code.txt"), "v2\n");
-    assert.match(t.remind(t.run("Stop")), /^This turn changed the project and/);
+    t.run("Stop");
+    assert.match(t.next(), /^The previous turn changed the project and/);
   } finally {
     t.cleanup();
   }
@@ -685,7 +699,7 @@ test("other files of a task folder are work, committed or not; the state files b
       fs.writeFileSync(path.join(t.dir("alpha"), "plan.md"), "x\n");
       t.task("alpha", "changed");
     });
-    assert.match(out, /^This turn changed \.delivery\/alpha\/harness\.py, \.delivery\/alpha\/plan\.md and no task is open/);
+    assert.match(out, /^The previous turn changed \.delivery\/alpha\/harness\.py, \.delivery\/alpha\/plan\.md and no task is open/);
   } finally {
     t.cleanup();
   }
@@ -698,7 +712,7 @@ test("with .delivery ignored through .git/info/exclude, a change is still seen",
     t.task("alpha");
     t.run("SessionStart");
     const out = t.turn(() => fs.writeFileSync(path.join(t.repo, "code.txt"), "v2\n"));
-    assert.match(out, /This turn changed code\.txt and no task is open in this session/);
+    assert.match(out, /The previous turn changed code\.txt and no task is open in this session/);
   } finally {
     t.cleanup();
   }
@@ -712,7 +726,7 @@ test("a session whose first snapshot failed still checks its later turns", () =>
     t.run("SessionStart");
     fs.renameSync(`${dotGit}-away`, dotGit);
     const out = t.turn(() => fs.writeFileSync(path.join(t.repo, "code.txt"), "v2\n"));
-    assert.match(out, /This turn changed code\.txt/);
+    assert.match(out, /The previous turn changed code\.txt/);
   } finally {
     t.cleanup();
   }
@@ -728,7 +742,7 @@ test("a new session's snapshot does not read files unchanged since the repo inde
     fs.chmodSync(code, 0o000);
     t.run("SessionStart");
     const out = t.turn(() => fs.writeFileSync(path.join(t.repo, "new.txt"), "x\n"));
-    assert.match(out, /This turn changed new\.txt/);
+    assert.match(out, /The previous turn changed new\.txt/);
   } finally {
     fs.chmodSync(code, 0o644);
     t.cleanup();
@@ -744,7 +758,7 @@ test("a damaged index of the plugin's is rebuilt, and the change is still seen",
       for (const name of fs.readdirSync(indexes)) fs.writeFileSync(path.join(indexes, name), "not an index");
       fs.writeFileSync(path.join(t.repo, "code.txt"), "v2\n");
     });
-    assert.match(out, /This turn changed code\.txt/);
+    assert.match(out, /The previous turn changed code\.txt/);
   } finally {
     t.cleanup();
   }
@@ -761,7 +775,8 @@ test("two sessions in one working copy that stop at once both see the change", a
       fs.writeFileSync(path.join(t.repo, "code.txt"), `v${i + 2}\n`);
       fs.writeFileSync(path.join(t.repo, "other.txt"), "x\n");
       const outs = await Promise.all(["a", "b"].map((s) => t.runAsync("Stop", {}, t.repo, s)));
-      for (const out of outs) assert.match(t.remind(out), /This turn changed code\.txt, other\.txt/);
+      assert.deepEqual(outs, ["", ""]);
+      for (const s of ["a", "b"]) assert.match(t.next(s), /The previous turn changed code\.txt, other\.txt/);
     } finally {
       t.cleanup();
     }
@@ -807,7 +822,7 @@ test("leaving the task with none keeps the turn: its messages, answers and chang
     );
     assert.equal(out, "");
     assert.match(t.journal("alpha"), /prompt s1\ndecide and leave\n\n## \S+ answer s1\nQ: Keep it\?\nA: Yes\n\n## \S+ turn s1\ncode\.txt\n\n$/);
-    assert.match(t.turn(() => fs.writeFileSync(path.join(t.repo, "code.txt"), "v3\n")), /^This turn changed code\.txt and no task is open/);
+    assert.match(t.turn(() => fs.writeFileSync(path.join(t.repo, "code.txt"), "v3\n")), /^The previous turn changed code\.txt and no task is open/);
     assert.doesNotMatch(t.journal("alpha"), /v3|go on/);
   } finally {
     t.cleanup();
@@ -858,7 +873,7 @@ test("a turn names its first five changed files and how many more", () => {
   try {
     t.run("SessionStart");
     const out = t.turn(() => ["f1", "f2", "f3", "f4", "f5", "f6", "f7"].forEach((f) => fs.writeFileSync(path.join(t.repo, `${f}.txt`), "x")));
-    assert.match(out, /^This turn changed f1\.txt, f2\.txt, f3\.txt, f4\.txt, f5\.txt and 2 more and no task/);
+    assert.match(out, /^The previous turn changed f1\.txt, f2\.txt, f3\.txt, f4\.txt, f5\.txt and 2 more and no task/);
   } finally {
     t.cleanup();
   }
@@ -875,7 +890,7 @@ test("pruning objects a week old starts the indexes again, so the next turn stil
     t.run("SessionStart", { source: "resume" });
     assert.equal(fs.existsSync(path.join(t.data, "worktrees")), false);
     assert.ok(fs.existsSync(path.join(t.data, "sessions", "s1.json")));
-    assert.match(t.turn(() => fs.writeFileSync(path.join(t.repo, "code.txt"), "v3\n"), {}, t.repo, "s2"), /^This turn changed code\.txt and/);
+    assert.match(t.turn(() => fs.writeFileSync(path.join(t.repo, "code.txt"), "v3\n"), {}, t.repo, "s2"), /^The previous turn changed code\.txt and/);
   } finally {
     t.cleanup();
   }
@@ -894,6 +909,113 @@ test("a large new file is hashed, not stored in the plugin's data", () => {
     const before = size();
     assert.match(t.turn(() => fs.writeFileSync(path.join(t.repo, "big.bin"), randomBytes(8 * 1024 * 1024))), /big\.bin/);
     assert.ok(size() - before < 100 * 1024, String(size() - before));
+  } finally {
+    t.cleanup();
+  }
+});
+
+
+test("the first write of a session with no task is reminded at once and once; the turn's end and the next message add nothing", () => {
+  const t = setup();
+  try {
+    t.task("alpha");
+    t.run("SessionStart");
+    t.run("UserPromptSubmit", { prompt: "add a line" });
+    const said = t.write(path.join(t.repo, "code.txt"), "v2\n");
+    assert.match(said, new RegExp(`^code\\.txt was changed and no task is open in this session\\. If any of the work asked for is left for a later turn, it needs a task: open it with the skill continuous-delivery:task, or first create ${escape(fs.realpathSync(t.repo))}/\\.delivery/<name>/active\\.md in the form the rules give\\. Work all done in this turn needs none\\.$`));
+    assert.equal(t.write(path.join(t.repo, "other.txt"), "x\n"), "");
+    assert.equal(t.run("Stop"), "");
+    assert.equal(t.next(), "");
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("writes that git ignores, outside the project, under .delivery, or after leaving a task with none get no reminder", () => {
+  const t = setup();
+  try {
+    t.task("alpha");
+    fs.writeFileSync(path.join(t.repo, ".gitignore"), "*.log\n");
+    t.run("SessionStart");
+    assert.equal(t.write(path.join(t.repo, "run.log"), "x\n"), "");
+    assert.equal(t.write(path.join(t.base, "elsewhere.txt"), "x\n"), "");
+    assert.equal(t.write(path.join(t.repo, ".delivery", "new", "notes.md"), "x\n"), "");
+    t.open("alpha");
+    t.open("none");
+    assert.equal(t.write(path.join(t.repo, "code.txt"), "v2\n"), "");
+    t.run("Stop");
+    assert.match(t.write(path.join(t.repo, "code.txt"), "v3\n"), /^code\.txt was changed and no task is open/);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("writes made at once by a session with no task give one reminder", async () => {
+  for (let i = 0; i < 5; i += 1) {
+    const t = setup();
+    try {
+      t.run("SessionStart");
+      const outs = await Promise.all(
+        ["a", "b", "c"].map((f) => {
+          fs.writeFileSync(path.join(t.repo, `${f}.txt`), "x\n");
+          return t.runAsync("PostToolUse", { tool_name: "Write", tool_input: { file_path: path.join(t.repo, `${f}.txt`), content: "x\n" }, tool_response: {} });
+        }),
+      );
+      assert.equal(outs.map(t.remind).filter(Boolean).length, 1, JSON.stringify(outs));
+    } finally {
+      t.cleanup();
+    }
+  }
+});
+
+test("a shell change reminded with the next message goes to a task created then, never to a task that existed before", () => {
+  const t = setup();
+  try {
+    t.task("alpha");
+    t.run("SessionStart");
+    t.run("UserPromptSubmit", { prompt: "bump the version, that is all" });
+    fs.writeFileSync(path.join(t.repo, "code.txt"), "v2\n");
+    t.run("Stop");
+    assert.match(t.next(), /^The previous turn changed code\.txt and no task is open/);
+    t.open("alpha");
+    t.run("Stop");
+    assert.doesNotMatch(t.journal("alpha"), /bump the version/);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("NotebookEdit of a task's file binds a session with no task", () => {
+  const t = setup();
+  try {
+    t.task("alpha");
+    t.run("SessionStart");
+    const out = t.run("PostToolUse", { tool_name: "NotebookEdit", tool_input: { notebook_path: path.join(t.dir("alpha"), "probe.ipynb"), new_source: "x" }, tool_response: {} });
+    assert.match(t.remind(out), /^This session's task: alpha /);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("a state file written over the limit is noted at once and once per turn; a shell write is noted with the next message at its size then", () => {
+  const t = setup();
+  try {
+    t.task("alpha");
+    t.run("SessionStart");
+    t.bind("alpha");
+    t.run("UserPromptSubmit", { prompt: "log it" });
+    const body = (n) => `# alpha\nDone when: x\n## Now\n${"z".repeat(n)}\n## Next\n## Files\n`;
+    assert.match(t.write(path.join(t.dir("alpha"), "active.md"), body(5000)), /^.*\/\.delivery\/alpha\/active\.md has 50\d\d characters, over 4000: keep only what holds now/);
+    assert.equal(t.write(path.join(t.dir("alpha"), "active.md"), body(4900)), "");
+    assert.equal(t.run("Stop"), "");
+    assert.equal(t.next(), "");
+    t.run("Stop");
+    assert.match(t.turn(() => fs.writeFileSync(path.join(t.dir("alpha"), "active.md"), body(5100))), /active\.md has 51\d\d characters/);
+    t.run("UserPromptSubmit", { prompt: "log more" });
+    fs.writeFileSync(path.join(t.dir("alpha"), "active.md"), body(5300));
+    t.run("Stop");
+    fs.writeFileSync(path.join(t.dir("alpha"), "active.md"), body(10));
+    assert.equal(t.next(), "");
   } finally {
     t.cleanup();
   }

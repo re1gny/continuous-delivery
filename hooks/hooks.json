@@ -35,7 +35,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "AskUserQuestion|Skill|Edit|Write|MultiEdit",
+        "matcher": "AskUserQuestion|Skill|Edit|Write|NotebookEdit",
         "hooks": [
           {
             "type": "command",
