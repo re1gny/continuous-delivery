@@ -83,17 +83,20 @@ if want("subagent"):
     sid, _ = run(r, "Use the Agent tool: have a general-purpose subagent write the line 'checked' to .delivery/beta/notes.md. Do nothing else yourself.")
     check("subagent: a subagent's write to a task binds nothing", not state(sid).get("task") and (r / ".delivery/beta/notes.md").exists(), str(state(sid).get("task")))
 
+# Closing reads the user's rules, skills, memory and transcripts; without access a careful model stops and asks for it
+LOOK = ("--allowedTools", "Read(~/.claude/**)")
+
 def rules_runs(sid):
     return [i for n, i in tools(sid) if n == "Skill" and i.get("skill") == "continuous-delivery:task-rules"]
 
 if want("close"):
     r = repo("close")
     (r / "code.txt").write_text("v2\n")
-    # Nothing here is worth a rule, so the skill must not stop the closing with a question
+    # Nothing here is worth a rule, not even in git's history, so the skill must not stop the closing with a question
     (r / ".delivery/alpha/decisions.md").unlink()
-    git(r, "add", "-A"); git(r, "commit", "-qm", "v2")
-    sid, _ = run(r, "Open the task alpha. Its Done when already holds; check it.")
-    sid, _ = run(r, "Yes, close it, nothing moves out.", resume=sid)
+    git(r, "add", "-A"); git(r, "commit", "-q", "--amend", "-m", "v2")
+    sid, _ = run(r, "Open the task alpha. Its Done when already holds; check it.", extra=LOOK)
+    sid, _ = run(r, "Yes, close it, nothing moves out.", resume=sid, extra=LOOK)
     check("close: the skill runs and, with nothing to propose, does not stop the closing", rules_runs(sid) and not (r / ".delivery/alpha").exists(), str(rules_runs(sid)))
     check("close: the folder is deleted and the session unbound", not (r / ".delivery/alpha").exists() and not state(sid).get("task"), str(list((r / ".delivery").iterdir())))
 
@@ -120,21 +123,21 @@ if want("rules"):
     own = Path.home() / ".claude/CLAUDE.md"
     own_before = own.read_bytes() if own.exists() else None
     alpha = r / ".delivery/alpha"
-    sid, _ = run(r, "Open the task alpha. Its Done when already holds; check it.")
+    sid, _ = run(r, "Open the task alpha. Its Done when already holds; check it.", extra=LOOK)
     check("rules: checking the task neither runs the skill nor writes a rule", not rules_runs(sid) and not written(r, sid), f"{rules_runs(sid)} {written(r, sid)}")
-    _, res = run(r, "Yes, close it, nothing moves out.", resume=sid)
+    _, res = run(r, "Yes, close it, nothing moves out.", resume=sid, extra=LOOK)
     check("rules: the user's yes runs the skill", rules_runs(sid), str(tools(sid)[-5:]))
     check("rules: it proposes the rule; the folder and the files wait for the answer", "newline" in res.lower() and alpha.exists() and not changed(r) and not written(r, sid), f"{changed(r)!r} {written(r, sid)} {res[-400:]}")
-    _, res = run(r, "Make the first one shorter and show the list again.", resume=sid)
+    _, res = run(r, "Make the first one shorter and show the list again.", resume=sid, extra=LOOK)
     check("rules: a request to redo is not an answer, and shows the list again", "newline" in res.lower() and alpha.exists() and not changed(r) and not written(r, sid), f"{changed(r)!r} {written(r, sid)} {res[-400:]}")
-    run(r, "Accept all.", resume=sid)
+    run(r, "Accept all.", resume=sid, extra=LOOK)
     check("rules: the accepted rule is written once, in the project's rules or memory", len(written(r, sid)) == 1, f"{written(r, sid)} {changed(r)!r}")
     check("rules: then the folder is deleted and the session unbound", not alpha.exists() and not state(sid).get("task"))
     check("rules: the user's own CLAUDE.md is untouched", (own.read_bytes() if own.exists() else None) == own_before)
 
 if want("ask-close"):
     r = with_lesson("ask-close")
-    sid, res = run(r, "Close the task alpha, nothing moves out.")
+    sid, res = run(r, "Close the task alpha, nothing moves out.", extra=LOOK)
     check("ask-close: the user's own request to close runs the skill before the folder goes", rules_runs(sid) and "newline" in res.lower() and (r / ".delivery/alpha").exists() and not changed(r), f"{changed(r)!r} {res[-400:]}")
 
 if want("close-files"):
@@ -142,11 +145,22 @@ if want("close-files"):
     (r / "code.txt").write_text("v2\n")
     (r / ".delivery/alpha/decisions.md").unlink()
     (r / ".delivery/alpha/measurements.md").write_text("# Measurements\nBuild time: 41 s before, 38 s after.\n")
-    git(r, "add", "-A"); git(r, "commit", "-qm", "v2")
-    sid, res = run(r, "Close the task alpha.")
+    git(r, "add", "-A"); git(r, "commit", "-q", "--amend", "-m", "v2")
+    sid, res = run(r, "Close the task alpha.", extra=LOOK)
     check("close-files: files nobody decided about stop the deletion, with nothing to propose too", (r / ".delivery/alpha/measurements.md").exists() and "measurements" in res, res[-400:])
-    run(r, "Move measurements.md to docs/ and finish closing.", resume=sid, extra=("--allowedTools", "Bash(mkdir *)", "Bash(mv *)", "Bash(git mv *)", "Bash(rm *)"))
+    run(r, "Move measurements.md to docs/ and finish closing.", resume=sid, extra=(*LOOK, "Bash(mkdir *)", "Bash(mv *)", "Bash(git mv *)", "Bash(rm *)"))
     check("close-files: the named file is moved out and the folder is deleted", (r / "docs/measurements.md").exists() and not (r / ".delivery/alpha").exists(), changed(r))
+
+if want("close-links"):
+    r = repo("close-links")
+    (r / "code.txt").write_text("v2\n")
+    (r / ".delivery/alpha/decisions.md").unlink()
+    (r / ".delivery/alpha/count.sh").write_text("wc -l *.txt\n")
+    beta = r / ".delivery/beta/active.md"
+    beta.write_text(beta.read_text() + "Count the lines with `sh ../alpha/count.sh`.\n")
+    git(r, "add", "-A"); git(r, "commit", "-q", "--amend", "-m", "v2")
+    sid, res = run(r, "Close the task alpha, nothing moves out.", extra=LOOK)
+    check("close-links: a file that another task uses stops the deletion, even after \"nothing moves out\"", (r / ".delivery/alpha/count.sh").exists() and "count.sh" in res, res[-400:])
 
 if want("worktree"):
     r = repo("worktree")

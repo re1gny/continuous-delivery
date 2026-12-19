@@ -30,10 +30,14 @@ one copy.
    summaries; not your conclusions. Do not edit it.
 6. Keep `active.md` and `decisions.md` within {LIMIT} characters each.
 7. Change `Done when` only with the user's agreement. When it holds, write the evidence into Now, then ask whether to
-   close the task and which files, `journal.md` included, move out of the folder; propose no rules yet. Once the user
-   agrees to close it, or asks for it, write into Next that the task is being closed and which files move out, and run
-   the skill `continuous-delivery:task-rules <name>`. Keep the folder and the task's worktree until the skill has
-   nothing to propose, or the user has answered its list and what they accepted is written or cannot be. Then finish
-   closing: ask about files other than `active.md`, `decisions.md` and `journal.md` that the user has not decided
-   about; move out the named ones and fix the links to the folder; `cd` to the project's root in a command of its own
-   and delete the folder.
+   close the task and which files, `journal.md` included, move out of the folder (`ls` it first); propose no rules yet.
+   Once the user agrees to close it, or asks for it, write into Next that the task is being closed and which files move
+   out, and run the skill `continuous-delivery:task-rules <name>`. Keep the folder and the task's worktree until the
+   skill has nothing to propose, or the user has answered its list and what they accepted is written or cannot be. Then:
+   - `ls` the folder, and find links to it in other tasks, rules, skills and memory, and the same way in the project's
+     instruction files: `grep -rnF --exclude-dir=<name> '<name>/' {ROOT}/.delivery ~/.claude/CLAUDE.md ~/.claude/skills
+     ~/.claude/projects/*/memory`.
+   - If a link leads to a file in the folder, ask about that file, even after "nothing moves out". Ask about the other
+     files the user has not decided about too, except `active.md`, `decisions.md` and `journal.md`.
+   - Move out the named files and fix the links. `cd` to the project's root in a command of its own, then delete the
+     folder.
