@@ -32,5 +32,7 @@ one copy.
 7. Change `Done when` only with the user's agreement. When it holds, write the evidence into Now, then ask whether to
    close the task and which files move out of the folder (its `journal.md` is the only record of the user's messages);
    propose no rules yet. Once the user agrees to close it, or asks for it, note that and the files that move out in
-   Next and run the skill `continuous-delivery:task-rules <name>` before deleting the folder or the task's worktree:
-   it ends by moving those files out and deleting the folder.
+   Next and run the skill `continuous-delivery:task-rules <name>`. Keep the folder and the task's worktree until what
+   the user accepted from it is written, or it had nothing to propose. Then finish closing: ask about files other than
+   `active.md`, `decisions.md` and `journal.md` that the user has not decided about; move out the named ones and fix
+   the links to them; `cd` to the project's root in a command of its own and delete the folder.
