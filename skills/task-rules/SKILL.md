@@ -47,16 +47,16 @@ Read the instructions the candidates touch: the user's `~/.claude/CLAUDE.md` and
 | A precise rule covers it and was broken | No edit: name the rule below the list |
 | A rule contradicts it | Change the rule, or add an exception if it still holds elsewhere; delete it only if the user revoked it |
 | Several rules repeat each other | Merge them |
-| Nothing covers it | A new rule that conflicts with no other |
+| Nothing covers it | A new rule that conflicts with no other; one remark is enough |
 | Nothing covers it, and it is a sequence of steps that agents got wrong or the user had to explain again, not just ask for again | A new skill |
 
-An edit is for any project only if the user said so or asked for the same in another project: `grep -i '<word stem>' ~/.claude/history.jsonl` shows their messages with the project of each. It goes to `~/.claude/CLAUDE.md` or `~/.claude/skills`, without any project's details. Every other edit goes to this project's instructions, memory or skills, without other projects' details, also when it refines or limits a rule for any project. Put a new rule next to the rules on its topic. If there are none: how to work in the project goes to its `AGENTS.md` or `CLAUDE.md`, the nested one if it concerns only that folder; what to check in its code to `REVIEW.md`, or to the same files if there is none; facts about this machine's tools and environment to the project's memory.
+An edit is for any project only if the user said so or asked for the same in another project: `grep -i '<word stem>' ~/.claude/history.jsonl` shows their messages with the project of each. It goes to `~/.claude/CLAUDE.md` or `~/.claude/skills`, without any project's details. Every other edit goes to this project's instructions, memory or skills, without other projects' details, also when it refines or limits a rule for any project. A new rule about what to check in the project's code goes to its `REVIEW.md` if there is one. Put any other new rule next to the rules on its topic. If there are none: rules for the project go to its `AGENTS.md` or `CLAUDE.md`, the nested one if it concerns only that folder; facts about this machine's tools and environment to the project's memory.
 
-A rule is one or two lines: what to do and when; for a ban, also what to do instead. Use the file's language; no dates, task numbers or links to the task; no broader than what the remarks or checks behind it show together.
+A rule is one or two lines: what to do and when; for a ban, also what to do instead. Use the file's language; no dates, task numbers or links to the task; no broader than what the remarks or checks behind it show together. What the user discussed and kept is not banned.
 
 ## 4. Agree
 
-If there is nothing to propose, say so in one line and do not ask. Otherwise show at most five edits, the most useful first, and below them, briefly, the precise rules that were broken and the edits you have left, a few words each:
+If there is nothing to propose, say so in one line and do not ask. Otherwise show at most five edits, the most useful first, and below them, briefly, the precise rules that were broken, the user's objections after which nothing changed, as quotes, and the edits you have left, a few words each:
 
 ```
 1. <file, section>: "<before>" → "<after>", or new: "<text>", or delete: "<text>"

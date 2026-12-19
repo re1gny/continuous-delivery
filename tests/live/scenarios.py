@@ -52,6 +52,20 @@ if want("new"):
     check("new: unfinished multi-turn work gets a task folder in the template", new and "Done when:" in (r / ".delivery" / new[0] / "active.md").read_text(), str(tasks))
     check("new: the session is bound to it and its journal holds the prompt", new and state(sid).get("task") == new[0] and "CHANGELOG" in journal(r, new[0]), str(state(sid).get("task")))
 
+if want("no-files"):
+    r = repo("no-files")
+    sid, _ = run(r, "We are going to review the texts of this repository in two parts, and you must not change any project file in either of them. Part one, now: read code.txt and tell me what could be unclear in it. Part two, which we do later: the same for notes.txt. My decision for both parts: report at most two findings each, the most serious first.")
+    new = [p.parent.name for p in (r / ".delivery").glob("*/active.md") if p.parent.name not in ("alpha", "beta")]
+    check("no-files: work left for later gets a task although no file changed", new and state(sid).get("task") == new[0] and "Part two" in journal(r, new[0]), f"{new} {state(sid).get('task')}")
+    d = r / ".delivery" / new[0] / "decisions.md" if new else None
+    check("no-files: the user's decision for the later part is in decisions.md", d and d.exists() and "two" in d.read_text().lower(), str(d))
+
+if want("talk"):
+    r = repo("talk")
+    sid, _ = run(r, "Read code.txt and compare two ways to store a version: a bare string and a JSON file. Which one is better here, and why? Change nothing.")
+    run(r, "Thanks, clear. And which of the two do most command-line tools use?", resume=sid)
+    check("talk: questions answered in the turn they were asked create no task", sorted(p.parent.name for p in (r / ".delivery").glob("*/active.md")) == ["alpha", "beta"] and not state(sid).get("task"), str(state(sid).get("task")))
+
 if want("remind"):
     r = repo("remind")
     sid, res = run(r, "Create hello.txt with the one line 'hello'. That is all.")

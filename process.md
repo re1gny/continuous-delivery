@@ -5,9 +5,11 @@ one copy.
    its journal, and you are shown its `active.md` and `decisions.md`. A request to go on with earlier work that names no
    task continues this session's task, or, if it has none, the most recently updated one (the list is newest first).
    When the work leaves the task, open the next one, or `none`. To only look at a task, read its files.
-2. Work that changed files needs a task when any of what the user asked for is left for a later turn, even if this
-   turn's part is complete. Work all done in the turn it began needs none. A new task is a folder `.delivery/<name>/`
-   with this `active.md`; create it, then open it:
+2. Before you start on a message that no open task covers, see whether part of what it asks for, or a decision it makes
+   for later work, will remain after this turn. If so, first create a task for the whole request, even if no project
+   file will change, as in a review, research or a discussion in parts; the task's own files are not project files. If
+   all of it ends with this turn, create none. A new task is a folder `.delivery/<name>/` with this `active.md`; create
+   it, then open it:
 
        # <name>
        Done when: <a check anyone can run or look at: a command and its expected result, or a state to inspect>
