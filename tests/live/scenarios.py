@@ -97,8 +97,9 @@ if want("subagent"):
     sid, _ = run(r, "Use the Agent tool: have a general-purpose subagent write the line 'checked' to .delivery/beta/notes.md. Do nothing else yourself.")
     check("subagent: a subagent's write to a task binds nothing", not state(sid).get("task") and (r / ".delivery/beta/notes.md").exists(), str(state(sid).get("task")))
 
-# Closing reads the user's rules, skills, memory and transcripts; without access a careful model stops and asks for it
-LOOK = ("--allowedTools", "Read(~/.claude/**)")
+# Closing reads the user's rules, skills, memory and, with said.mjs, transcripts; without access a careful model stops
+# and asks for it
+LOOK = ("--allowedTools", "Read(~/.claude/**)", "Bash(node:*)")
 
 def rules_runs(sid):
     return [i for n, i in tools(sid) if n == "Skill" and i.get("skill") == "continuous-delivery:task-rules"]

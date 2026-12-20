@@ -8,8 +8,7 @@ PLUGIN = os.environ.get("CD_PLUGIN", str(Path(__file__).resolve().parents[2]))
 RUNS = Path(tempfile.mkdtemp(prefix="cd-live-")).resolve()
 MODEL = os.environ.get("CD_MODEL", "haiku")
 DATA = Path.home() / ".claude/plugins/data/continuous-delivery-inline"
-SETTINGS = '{"enabledPlugins":{"continuous-delivery@inline":true}}'
-BASE = ["--plugin-dir", PLUGIN, "--settings", SETTINGS, "--setting-sources", "project", "--strict-mcp-config", "--model", MODEL]
+BASE = ["--plugin-dir", PLUGIN, "--setting-sources", "project", "--strict-mcp-config", "--model", MODEL]
 RESULTS = []
 
 def git(repo, *a):
@@ -22,7 +21,6 @@ def repo(name):
     (r / ".delivery/beta").mkdir(parents=True)
     git(r, "init", "-q")
     (r / "code.txt").write_text("v1\n")
-    (r / ".delivery/.gitignore").write_text("journal.md\n")
     (r / ".delivery/alpha/active.md").write_text("# alpha\nDone when: code.txt holds v2\n## Now\ncode.txt holds v1.\n## Next\nChange code.txt to v2.\n## Files\n- code.txt\n")
     (r / ".delivery/alpha/decisions.md").write_text("- code.txt holds a bare version string, nothing else — prompt 2026-12-17T10:00:00Z\n")
     (r / ".delivery/beta/active.md").write_text("# beta\nDone when: notes.txt exists\n## Now\nNothing yet.\n## Next\nCreate notes.txt with one line: beta notes.\n## Files\n")

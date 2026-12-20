@@ -8,6 +8,8 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
+/** A path as the hooks show it: the one git gives, with `/` on every system */
+const shown = (file) => fs.realpathSync.native(file).replaceAll(path.sep, "/");
 const SCRIPT = fileURLToPath(new URL("./continuous-delivery.mjs", import.meta.url));
 
 function setup() {
@@ -15,7 +17,7 @@ function setup() {
   const repo = path.join(base, "repo");
   const data = path.join(base, "data");
   fs.mkdirSync(repo);
-  const g = (...a) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { stdio: "ignore" });
+  const g = (...a) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...a], { stdio: "ignore" });
   g("init", "-q");
   fs.writeFileSync(path.join(repo, "code.txt"), "v1\n");
   g("add", "-A");
@@ -81,7 +83,7 @@ test("SessionStart prints the process with the root filled in and each open task
   try {
     t.task("alpha", "pnpm test exits 0");
     const out = t.run("SessionStart");
-    assert.match(out, new RegExp(`Open tasks live in \`${escape(fs.realpathSync(t.repo))}/.delivery/\``));
+    assert.match(out, new RegExp(`Open tasks live in \`${escape(shown(t.repo))}/.delivery/\``));
     assert.match(out, /- alpha \(updated [^)]+ UTC\) — Done when: pnpm test exits 0/);
     assert.doesNotMatch(out, /\{ROOT\}/);
   } finally {
@@ -119,7 +121,7 @@ test("opening a task with the skill binds the session and shows its files; the t
     t.run("UserPromptSubmit", { prompt: "fix the tabs\nwith the ready component" });
     t.run("UserPromptSubmit", { prompt: "and check the review page" });
     const shown = t.open("alpha");
-    assert.match(shown, /^This session's task: alpha \(.*\/\.delivery\/alpha\/\)\n=== active\.md ===\n# alpha\nDone when: tests pass\n/);
+    assert.match(shown, /^This session's task: alpha \(.*\/\.delivery\/alpha\/\)\nSources of the user's words in this turn: `prompt \S+`, `prompt \S+`\.\n=== active\.md ===\n# alpha\nDone when: tests pass\n/);
     assert.match(shown, /=== decisions\.md ===\n- Use the ready component/);
     fs.writeFileSync(path.join(t.repo, "code.txt"), "v2\n");
     assert.equal(t.remind(t.run("Stop")), "");
@@ -127,7 +129,7 @@ test("opening a task with the skill binds the session and shows its files; the t
       t.journal("alpha"),
       /^## \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ prompt s1\nfix the tabs\nwith the ready component\n\n## \S+ prompt s1\nand check the review page\n\n## \S+ turn s1\ncode\.txt\n\n$/,
     );
-    assert.equal(fs.readFileSync(path.join(t.repo, ".delivery", ".gitignore"), "utf8"), "journal.md\n");
+    assert.equal(fs.readFileSync(path.join(t.dir("alpha"), ".gitignore"), "utf8"), "journal.md\n.gitignore\n");
     assert.doesNotMatch(execFileSync("git", ["-C", t.repo, "status", "--porcelain", "--untracked-files=all"], { encoding: "utf8" }), /journal\.md/);
     assert.match(t.remind(t.run("UserPromptSubmit", { prompt: "next" })), /^This message's source: `prompt \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ`\.$/);
   } finally {
@@ -141,7 +143,7 @@ test("the user's typed command opens a task before the reply; none, an unknown n
     t.task("alpha");
     t.task("beta");
     t.run("SessionStart");
-    assert.match(t.typed("beta"), /^This session's task: beta \(.*\n=== active\.md ===\n# beta\n/);
+    assert.match(t.typed("beta"), /^This session's task: beta \(.*\nSources of the user's words in this turn: .*\n=== active\.md ===\n# beta\n/);
     t.run("Stop");
     assert.match(t.journal("beta"), /prompt s1\n\/continuous-delivery:task beta\n/);
     assert.match(t.open("gamma"), /\.delivery\/ has no open task gamma; open tasks: (alpha, beta|beta, alpha)\./);
@@ -231,15 +233,15 @@ test("a turn that ends with no task open leaves nothing for a later task's journ
   }
 });
 
-test("an existing .delivery/.gitignore gains the journal line once", () => {
+test("a task's own .gitignore gains the journal and itself once", () => {
   const t = setup();
   try {
     t.task("alpha");
-    fs.writeFileSync(path.join(t.repo, ".delivery", ".gitignore"), "*.tmp");
+    fs.writeFileSync(path.join(t.dir("alpha"), ".gitignore"), "*.tmp");
     t.run("SessionStart");
     t.bind("alpha");
     t.bind("alpha");
-    assert.equal(fs.readFileSync(path.join(t.repo, ".delivery", ".gitignore"), "utf8"), "*.tmp\njournal.md\n");
+    assert.equal(fs.readFileSync(path.join(t.dir("alpha"), ".gitignore"), "utf8"), "*.tmp\njournal.md\n.gitignore\n");
   } finally {
     t.cleanup();
   }
@@ -298,7 +300,7 @@ test("a long active.md is cut to fit the output limit: the header and the start 
     assert.match(out, /# legacy\nDone when: check\nUpdated: 2026-01-01T00:00:00Z\n## Now\n- now 0 /);
     assert.match(out, /## Next\n- next 0 /);
     assert.match(out, /## Files\n- file 0 /);
-    assert.match(out, new RegExp(`\\[… cut to fit: read in full ${escape(fs.realpathSync(t.repo))}/\\.delivery/legacy/active\\.md\\]\n=== decisions\\.md ===`));
+    assert.match(out, new RegExp(`\\[… cut to fit: read in full ${escape(shown(t.repo))}/\\.delivery/legacy/active\\.md\\]\n=== decisions\\.md ===`));
     t.bind("current");
     const short = t.run("SessionStart", { source: "compact" });
     assert.ok(short.length < 10000, String(short.length));
@@ -364,7 +366,7 @@ test("a typed message gets its source when the project has tasks; without tasks 
   }
 });
 
-test("AskUserQuestion answers are recorded with their notes, and a bound session is pointed at decisions.md", () => {
+test("AskUserQuestion answers are recorded with their notes, and their source is given", () => {
   const t = setup();
   try {
     t.task("alpha");
@@ -554,7 +556,7 @@ test("the reminder in a linked worktree names the main copy's .delivery", () => 
     t.run("SessionStart", {}, wt);
     const out = t.turn(() => fs.writeFileSync(path.join(wt, "code.txt"), "side\n"), {}, wt);
     assert.match(out, /code\.txt/);
-    assert.ok(out.includes(`${fs.realpathSync(t.repo)}/.delivery/`) || out.includes(`${t.repo}/.delivery/`));
+    assert.ok(out.includes(`${shown(t.repo)}/.delivery/`) || out.includes(`${t.repo}/.delivery/`));
   } finally {
     t.cleanup();
   }
@@ -567,7 +569,9 @@ test("a turn that moves into another working copy is not judged; the next one is
     t.g("worktree", "add", "-q", wt, "-b", "side");
     t.run("SessionStart");
     t.run("UserPromptSubmit", { prompt: "go" });
+    fs.writeFileSync(path.join(wt, "code.txt"), "moved\n");
     assert.equal(t.run("Stop", {}, wt), "");
+    assert.equal(t.next("s1", wt), "");
     assert.match(t.turn(() => fs.writeFileSync(path.join(wt, "code.txt"), "side\n"), {}, wt), /The previous turn changed code\.txt/);
   } finally {
     t.cleanup();
@@ -604,6 +608,7 @@ test("outside git there is no verdict", () => {
     run("UserPromptSubmit");
     fs.writeFileSync(path.join(base, "f.txt"), "x");
     assert.equal(run("Stop"), "");
+    assert.equal(run("UserPromptSubmit"), "");
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }
@@ -838,7 +843,7 @@ test("a task another session closed is named once to the session that had it ope
     t.bind("alpha");
     fs.rmSync(t.dir("alpha"), { recursive: true });
     const said = t.remind(t.run("UserPromptSubmit", { prompt: "go on" }));
-    assert.match(said, new RegExp(`^alpha, this session's task, is no longer in ${escape(fs.realpathSync(t.repo))}/\\.delivery/: closed or renamed\\.\nThis message's source: `));
+    assert.match(said, new RegExp(`^alpha, this session's task, is no longer in ${escape(shown(t.repo))}/\\.delivery/: closed or renamed\\.\nThis message's source: `));
     assert.match(t.remind(t.run("UserPromptSubmit", { prompt: "go on" })), /^This message's source: /);
   } finally {
     t.cleanup();
@@ -853,7 +858,7 @@ test("the task's files are shown with the count of journaled turns that changed 
     t.bind("alpha");
     t.turn(() => fs.writeFileSync(path.join(t.repo, "code.txt"), "v2\n"));
     t.turn(() => fs.writeFileSync(path.join(t.repo, "code.txt"), "v3\n"));
-    assert.match(t.open("alpha"), /^This session's task: alpha \(.*\)\njournal\.md records 2 turns that changed files after active\.md last changed \(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC\)\.\n=== active\.md ===/);
+    assert.match(t.open("alpha"), /^This session's task: alpha \(.*\)\njournal\.md records 2 turns that changed files after active\.md last changed \(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC\): see what they changed and update active\.md if it is behind\.\n=== active\.md ===/);
     const pause = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1100);
     t.turn(() => {
       fs.writeFileSync(path.join(t.repo, "code.txt"), "v4\n");
@@ -922,7 +927,7 @@ test("the first write of a session with no task is reminded at once and once; th
     t.run("SessionStart");
     t.run("UserPromptSubmit", { prompt: "add a line" });
     const said = t.write(path.join(t.repo, "code.txt"), "v2\n");
-    assert.match(said, new RegExp(`^code\\.txt was changed and no task is open in this session\\. If any of the work asked for is left for a later turn, it needs a task: open it with the skill continuous-delivery:task, or first create ${escape(fs.realpathSync(t.repo))}/\\.delivery/<name>/active\\.md in the form the rules give\\. Work all done in this turn needs none\\.$`));
+    assert.match(said, new RegExp(`^code\\.txt was changed and no task is open in this session\\. If any of the work asked for is left for a later turn, it needs a task: open it with the skill continuous-delivery:task, or first create ${escape(shown(t.repo))}/\\.delivery/<name>/active\\.md in the form the rules give\\. Work all done in this turn needs none\\.$`));
     assert.equal(t.write(path.join(t.repo, "other.txt"), "x\n"), "");
     assert.equal(t.run("Stop"), "");
     assert.equal(t.next(), "");
@@ -1025,10 +1030,11 @@ test("task-rules' said.mjs prints the task's messages and folds each run of tool
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "continuous-delivery-said-"));
   try {
     const dir = path.join(home, ".claude", "projects", "p");
+    const task = path.join(home, "r", ".delivery", "alpha");
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(home, ".claude", "projects", ".DS_Store"), "");
     const line = (time, type, content, extra = {}) =>
-      JSON.stringify({ type, timestamp: `2026-01-01T00:00:0${time}Z`, sessionId: "abcdef12", cwd: "/r/.delivery/alpha", message: { content }, ...extra });
+      JSON.stringify({ type, timestamp: `2026-01-01T00:00:${String(time).padStart(2, "0")}Z`, sessionId: "abcdef12", cwd: task, message: { content }, ...extra });
     const use = (id, name, input = {}) => ({ type: "tool_use", id, name, input });
     const review = (id) => use(id, "Agent", { description: "Independent review" });
     const failed = (id, text) => [{ type: "tool_result", tool_use_id: id, is_error: true, content: text }];
@@ -1045,6 +1051,12 @@ test("task-rules' said.mjs prints the task's messages and folds each run of tool
       line(7, "assistant", [{ type: "text", text: "Two  findings" }]),
       line(8, "user", "fix them", { isMeta: true }),
       line(8, "user", [{ type: "text", text: "[Request interrupted by user for tool use]" }]),
+      "null",
+      JSON.stringify({ type: "attachment", timestamp: "2026-01-01T00:00:10Z", sessionId: "abcdef12", attachment: { type: "queued_command", prompt: "and the icons" } }),
+      line(11, "user", [{ type: "tool_result", content: "answered" }], { toolUseResult: { answers: { "Which icons?": "From master" } } }),
+      line(12, "user", "a summary", { isCompactSummary: true }),
+      line(13, "assistant", [{ type: "tool_use", id: "n" }, use("i", "Skill", { skill: "crit", args: "plan.md" }), use("j", "Workflow", { name: "audit" })]),
+      line(14, "user", failed("i", "The user doesn't want to proceed with this tool use")),
     ].join("\n"));
     fs.writeFileSync(path.join(dir, "fork.jsonl"), [
       line(2, "assistant", [review("a")]),
@@ -1055,10 +1067,12 @@ test("task-rules' said.mjs prints the task's messages and folds each run of tool
       line(9, "user", "<command-name>/effort</command-name>\n<command-message>effort</command-message>\n<command-args>high</command-args>", { sessionId: "zzzzzz99" }),
       line(9, "assistant", [use("g", "Bash")], { sessionId: "zzzzzz99" }),
       line(9, "user", failed("g", "Exit code 1\n42"), { sessionId: "zzzzzz99" }),
+      line(14, "assistant", [use("k", "Skill", { skill: "crit" })], { sessionId: "zzzzzz99" }),
+      line(15, "user", failed("k", "The user doesn't want to proceed with this tool use"), { sessionId: "zzzzzz99" }),
     ].join("\n"));
     fs.writeFileSync(path.join(dir, "other.jsonl"), line(1, "user", "unrelated").replace("alpha", "beta"));
     const said = fileURLToPath(new URL("./skills/task-rules/said.mjs", import.meta.url));
-    const out = execFileSync("node", [said, "alpha"], { env: { ...process.env, HOME: home }, encoding: "utf8" });
+    const out = execFileSync("node", [said, task], { env: { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: "" }, encoding: "utf8" });
     assert.equal(out, [
       "2026-01-01T00:00:01Z abcdef user: review the plan",
       "2026-01-01T00:00:02Z abcdef steps: Agent: Independent review, Edit×2, Bash, Agent: Independent review",
@@ -1067,12 +1081,610 @@ test("task-rules' said.mjs prints the task's messages and folds each run of tool
       "2026-01-01T00:00:07Z abcdef assistant: Two findings",
       "2026-01-01T00:00:08Z abcdef user: (interrupted)",
       "2026-01-01T00:00:08Z zzzzzz user: ! git push origin main",
-      "2026-01-01T00:00:09Z zzzzzz steps: Bash",
+      "2026-01-01T00:00:09Z zzzzzz steps: Bash, Skill: crit",
       "2026-01-01T00:00:09Z zzzzzz user: /crit plan.md",
       "2026-01-01T00:00:09Z zzzzzz user: /effort high",
+      "2026-01-01T00:00:10Z abcdef user: and the icons",
+      "2026-01-01T00:00:11Z abcdef user: From master (answer to: Which icons?)",
+      "2026-01-01T00:00:13Z abcdef steps: Skill: crit plan.md, Workflow: audit",
       "",
     ].join("\n"));
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
+});
+
+/** A `git` put first in PATH: `script` runs before the real one, which it can replace by exiting */
+function wrappedGit(base, script) {
+  const bin = path.join(base, "bin");
+  const git = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\n${script}\nexec "${git}" "$@"\n`, { mode: 0o755 });
+  return `${bin}${path.delimiter}${process.env.PATH}`;
+}
+const posix = { skip: process.platform === "win32" };
+
+test("on a branch without the task the journal stays out of git and the session pauses the task until it is back", () => {
+  const t = setup();
+  try {
+    const status = () => execFileSync("git", ["-C", t.repo, "status", "--porcelain", "-uall"], { encoding: "utf8" });
+    t.g("branch", "other");
+    t.task("alpha");
+    t.run("SessionStart");
+    const told = t.turn(
+      () => {
+        t.open("alpha");
+        t.g("add", "-A");
+        t.g("commit", "-q", "-m", "task");
+        t.g("checkout", "-q", "other");
+      },
+      {},
+      t.repo,
+      "s1",
+      "switch the branch",
+    );
+    assert.match(told, /^alpha, this session's task, has no active\.md here now/);
+    assert.match(t.journal("alpha"), /switch the branch/);
+    assert.equal(status(), "");
+    assert.equal(t.next(), "");
+    assert.match(t.write(path.join(t.repo, "code.txt"), "v2\n"), /^code\.txt was changed and no task is open/);
+    t.run("Stop");
+    assert.doesNotMatch(t.journal("alpha"), /next message/);
+    t.g("checkout", "-q", "--", "code.txt");
+    t.g("checkout", "-q", "-");
+    assert.match(t.next(), /^This session's task is alpha again\.$/);
+    t.turn(() => {}, {}, t.repo, "s1", "back again");
+    assert.match(t.journal("alpha"), /back again/);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("a task whose files git removed is named once and gets no more entries", () => {
+  const t = setup();
+  try {
+    t.task("alpha");
+    t.run("SessionStart");
+    t.bind("alpha");
+    t.g("add", "-A");
+    t.g("commit", "-q", "-m", "task");
+    t.g("rm", "-rq", ".delivery/alpha");
+    assert.match(t.next(), /^alpha, this session's task, has no active\.md here now.* `ls` /);
+    t.turn(() => {}, {}, t.repo, "s1", "unrelated work");
+    assert.doesNotMatch(t.journal("alpha"), /unrelated work/);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("a session follows its task's folder when it is renamed, within a turn or between turns", () => {
+  const t = setup();
+  try {
+    t.task("alpha");
+    t.run("SessionStart");
+    t.bind("alpha");
+    t.turn(() => fs.renameSync(t.dir("alpha"), t.dir("beta")), {}, t.repo, "s1", "rename it");
+    assert.equal(t.bound(), "beta");
+    assert.match(t.journal("beta"), /rename it/);
+    fs.renameSync(t.dir("beta"), t.dir("gamma"));
+    assert.match(t.next(), /^beta, this session's task, is now gamma\.$/);
+    assert.equal(t.bound(), "gamma");
+    fs.renameSync(t.dir("gamma"), t.dir("Gamma"));
+    assert.match(t.next(), /^gamma, this session's task, is now Gamma\.$/);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("in a submodule the tasks live in its working copy", () => {
+  const t = setup();
+  try {
+    const top = path.join(t.base, "super");
+    const g = (...a) => execFileSync("git", ["-C", top, "-c", "protocol.file.allow=always", ...a], { stdio: "ignore" });
+    fs.mkdirSync(top);
+    g("init", "-q");
+    g("submodule", "add", "-q", t.repo, "lib");
+    const lib = path.join(top, "lib");
+    const out = execFileSync("node", [SCRIPT, "SessionStart"], {
+      input: JSON.stringify({ session_id: "s1", cwd: lib }),
+      env: { ...process.env, CLAUDE_PROJECT_DIR: lib, CLAUDE_PLUGIN_DATA: t.data },
+      encoding: "utf8",
+    });
+    assert.match(out, new RegExp(`^Open tasks live in \`${escape(shown(lib))}/\\.delivery/\``));
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("a project folder that only holds a bare repository and its worktrees can be edited in", () => {
+  const t = setup();
+  try {
+    const project = path.join(t.base, "project");
+    execFileSync("git", ["clone", "-q", "--bare", t.repo, path.join(project, ".bare")], { stdio: "ignore" });
+    fs.writeFileSync(path.join(project, ".git"), "gitdir: ./.bare\n");
+    const run = (event, extra = {}) =>
+      execFileSync("node", [SCRIPT, event], {
+        input: JSON.stringify({ session_id: "s1", cwd: project, ...extra }),
+        env: { ...process.env, CLAUDE_PROJECT_DIR: project, CLAUDE_PLUGIN_DATA: t.data },
+      });
+    run("SessionStart");
+    run("PostToolUse", { tool_name: "Write", tool_input: { file_path: path.join(project, "notes.txt") } });
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("many changed files are hashed in several calls, and a file over 1 GB is left out", () => {
+  const t = setup();
+  try {
+    t.task("alpha");
+    t.run("SessionStart");
+    t.bind("alpha");
+    const trace = path.join(t.base, "trace");
+    t.turn(() => {
+      for (let i = 0; i <= 1000; i += 1) fs.writeFileSync(path.join(t.repo, `f${i}`), "");
+      const image = path.join(t.repo, "0.img");
+      // On Windows the file would take its whole size on the disk
+      if (process.platform !== "win32") {
+        fs.writeFileSync(image, "");
+        fs.truncateSync(image, 50 * 1024 ** 3);
+      }
+      execFileSync("node", [SCRIPT, "Stop"], { input: JSON.stringify({ session_id: "s1", cwd: t.repo }), env: { ...process.env, CLAUDE_PROJECT_DIR: t.repo, CLAUDE_PLUGIN_DATA: t.data, GIT_TRACE: trace } });
+    });
+    assert.equal(fs.readFileSync(trace, "utf8").match(/built-in: git update-index --add/g).length, 2);
+    assert.equal(t.turns("alpha").at(-1), "f0, f1, f10, f100, f1000 and 996 more");
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("a git that does not answer costs a hook seconds and the turn's list of files, not the user's message", posix, () => {
+  const t = setup();
+  try {
+    t.task("alpha");
+    t.run("SessionStart");
+    t.bind("alpha");
+    const env = { ...process.env, CLAUDE_PROJECT_DIR: t.repo, CLAUDE_PLUGIN_DATA: t.data, PATH: wrappedGit(t.base, 'case "$*" in *" status "*) exec sleep 30;; esac') };
+    const run = (event, extra = {}) => {
+      const from = Date.now();
+      execFileSync("node", [SCRIPT, event], { input: JSON.stringify({ session_id: "s1", cwd: t.repo, ...extra }), env });
+      assert.ok(Date.now() - from < 8000, `${event} took ${Date.now() - from} ms`);
+    };
+    run("UserPromptSubmit", { prompt: "keep this" });
+    run("Stop");
+    assert.match(t.journal("alpha"), /keep this/);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("a git older than the plugin needs does not make a hook fail", posix, () => {
+  const t = setup();
+  try {
+    const PATH = wrappedGit(t.base, 'case "$*" in *--path-format=absolute*) echo "--path-format=absolute"; echo .git; exit 0;; esac');
+    const env = { ...process.env, CLAUDE_PROJECT_DIR: t.repo, CLAUDE_PLUGIN_DATA: t.data, PATH };
+    assert.match(execFileSync("node", [SCRIPT, "SessionStart"], { input: JSON.stringify({ session_id: "s1", cwd: t.repo }), env, encoding: "utf8" }), /^Open tasks live in /);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("a folder replaced by a symlink and a file that cannot be read leave the other changes seen", posix, () => {
+  const t = setup();
+  try {
+    fs.mkdirSync(path.join(t.repo, "a"));
+    fs.writeFileSync(path.join(t.repo, "a", "x"), "x\n");
+    t.g("add", "-A");
+    t.g("commit", "-q", "-m", "a");
+    t.task("alpha");
+    t.run("SessionStart");
+    t.bind("alpha");
+    t.turn(() => {
+      fs.renameSync(path.join(t.repo, "a"), path.join(t.repo, "b"));
+      fs.symlinkSync("b", path.join(t.repo, "a"));
+    });
+    fs.writeFileSync(path.join(t.repo, "locked"), "x\n", { mode: 0o000 });
+    t.turn(() => fs.writeFileSync(path.join(t.repo, "code.txt"), "v2\n"));
+    const [first, second] = t.turns("alpha").slice(-2);
+    assert.equal(first, "a, a/x, b/x");
+    assert.match(second, /code\.txt/);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("in a partial clone the hooks fetch nothing", () => {
+  const t = setup();
+  try {
+    fs.writeFileSync(path.join(t.repo, "crlf.txt"), "one\n");
+    t.g("add", "-A");
+    t.g("commit", "-q", "-m", "crlf");
+    t.g("config", "uploadpack.allowFilter", "true");
+    const clone = path.join(t.base, "clone");
+    execFileSync("git", ["-c", "core.autocrlf=true", "clone", "-q", "--filter=blob:none", `file://${t.repo}`, clone], { stdio: "ignore" });
+    execFileSync("git", ["-C", clone, "config", "core.autocrlf", "true"]);
+    const trace = path.join(t.base, "trace");
+    const run = (event, extra = {}) =>
+      execFileSync("node", [SCRIPT, event], {
+        input: JSON.stringify({ session_id: "s1", cwd: clone, ...extra }),
+        env: { ...process.env, CLAUDE_PROJECT_DIR: clone, CLAUDE_PLUGIN_DATA: t.data, GIT_TRACE: trace },
+      });
+    run("SessionStart");
+    for (const text of ["two\r\n", "three\r\n"]) {
+      run("UserPromptSubmit", { prompt: "go on" });
+      fs.writeFileSync(path.join(clone, "crlf.txt"), text);
+      run("Stop");
+    }
+    assert.doesNotMatch(fs.readFileSync(trace, "utf8"), /fetch/);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("data of sessions untouched for 30 days is deleted when a session starts", () => {
+  const t = setup();
+  try {
+    t.run("SessionStart", {}, t.repo, "old");
+    t.run("SessionStart", {}, t.repo, "recent");
+    const file = (session) => path.join(t.data, "sessions", `${session}.json`);
+    const ago = (days) => new Date(Date.now() - days * 24 * 3600 * 1000);
+    fs.utimesSync(file("old"), ago(31), ago(31));
+    fs.utimesSync(file("recent"), ago(29), ago(29));
+    t.run("SessionStart");
+    assert.deepEqual([fs.existsSync(file("old")), fs.existsSync(file("recent"))], [false, true]);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("the commands the rules give find links to a task, with a space in the paths and no memory or rules yet", posix, () => {
+  const t = setup();
+  try {
+    const project = path.join(t.base, "my project");
+    const config = path.join(t.base, "my config");
+    fs.mkdirSync(path.join(project, ".delivery", "beta"), { recursive: true });
+    fs.mkdirSync(path.join(config, "projects", "p"), { recursive: true });
+    fs.writeFileSync(path.join(project, ".delivery", "beta", "run.sh"), "sh ../alpha/count.sh\n");
+    fs.writeFileSync(path.join(config, "projects", "p", "memory.md"), "see .delivery/alpha/notes.md\n");
+    fs.writeFileSync(path.join(config, "projects", "p", "s.jsonl"), "said alpha/notes.md\n");
+    fs.writeFileSync(path.join(config, "CLAUDE.md"), "see .delivery/alpha/plan.md\n");
+    const rules = execFileSync("node", [SCRIPT, "SessionStart"], {
+      input: JSON.stringify({ session_id: "s1", cwd: project }),
+      env: { ...process.env, CLAUDE_PROJECT_DIR: project, CLAUDE_PLUGIN_DATA: t.data, CLAUDE_CONFIG_DIR: config },
+      encoding: "utf8",
+    });
+    const command = [...rules.matchAll(/`(grep -rnF [^`]+)`/g)].map((m) => m[1].replace(/\n\s*/g, " ").replaceAll("<name>", "alpha")).join("; ");
+    assert.doesNotMatch(command, /[$~{]/);
+    const find = (shell) => {
+      try {
+        return execFileSync(shell, ["-c", `${command}; true`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+      } catch (e) {
+        if (e.code === "ENOENT") return null;
+        throw e;
+      }
+    };
+    for (const out of [find("bash"), find("zsh")].filter((o) => o !== null)) {
+      assert.match(out, /beta\/run\.sh:1:/);
+      assert.match(out, /memory\.md:1:/);
+      assert.doesNotMatch(out, /jsonl/);
+      assert.match(out, /CLAUDE\.md:1:/);
+    }
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("said.mjs takes the sessions the journal names; by name, only the project's and its worktrees'", () => {
+  const t = setup();
+  try {
+    const config = path.join(t.base, "config");
+    const dir = path.join(config, "projects", "p");
+    const repo = fs.realpathSync.native(t.repo);
+    const tree = `${repo}-tree`;
+    t.g("worktree", "add", "-q", "-b", "feat/cap", tree);
+    t.task("cap");
+    fs.mkdirSync(dir, { recursive: true });
+    const session = (id, fields) =>
+      fs.writeFileSync(path.join(dir, `${id}.jsonl`), JSON.stringify({ type: "user", timestamp: "2026-01-01T00:00:01Z", sessionId: id, message: { content: id }, ...fields }));
+    session("aaaaaa-journal", { cwd: repo });
+    session("bbbbbb-folder", { cwd: path.join(repo, ".delivery", "cap") });
+    session("cccccc-worktree", { cwd: tree, gitBranch: "feat/cap" });
+    session("dddddd-longer", { cwd: path.join(repo, "secret-capital") });
+    session("eeeeee-suffix", { cwd: repo, gitBranch: "cap-old" });
+    session("ffffff-project", { cwd: "/other/cap" });
+    session("gggggg-sibling", { cwd: `${repo}-old/cap` });
+    const script = fileURLToPath(new URL("./skills/task-rules/said.mjs", import.meta.url));
+    const said = (...args) =>
+      execFileSync("node", [script, path.join(repo, ".delivery", "cap"), ...args], { env: { ...process.env, CLAUDE_CONFIG_DIR: config }, encoding: "utf8" })
+        .trim()
+        .split("\n")
+        .map((l) => l.split("user: ")[1]);
+    assert.deepEqual(said(), ["bbbbbb-folder", "cccccc-worktree"]);
+    fs.writeFileSync(path.join(t.dir("cap"), "journal.md"), "## 2026-01-01T00:00:01Z prompt aaaaaa\nsee ## 2026 prompt ffffff\n\n");
+    assert.deepEqual(said(), ["aaaaaa-journal"]);
+    fs.appendFileSync(path.join(t.dir("cap"), "journal.md"), "## 2026-01-01T00:00:01Z prompt f\nx\n\n");
+    assert.deepEqual(said(), ["aaaaaa-journal"]);
+    assert.deepEqual(said("cap"), ["bbbbbb-folder", "cccccc-worktree"]);
+    assert.deepEqual(said("cap-old"), ["eeeeee-suffix"]);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("a task folder that links elsewhere is no task, and a link put there later is neither read nor written", posix, () => {
+  const t = setup();
+  try {
+    const outside = path.join(t.base, "outside");
+    fs.writeFileSync(outside, "secret\n");
+    for (const file of ["active.md", "decisions.md", "journal.md", ".gitignore"]) {
+      t.task("alpha");
+      fs.rmSync(path.join(t.dir("alpha"), file), { force: true });
+      fs.symlinkSync(outside, path.join(t.dir("alpha"), file));
+      assert.match(t.run("SessionStart"), /No open tasks\./, file);
+      assert.match(t.open("alpha"), /has no open task alpha/, file);
+      fs.rmSync(t.dir("alpha"), { recursive: true });
+    }
+    t.task("alpha");
+    t.run("SessionStart");
+    t.bind("alpha");
+    t.run("UserPromptSubmit", { prompt: "go" });
+    fs.rmSync(path.join(t.dir("alpha"), "journal.md"));
+    fs.symlinkSync(outside, path.join(t.dir("alpha"), "journal.md"));
+    t.run("Stop");
+    assert.equal(fs.readFileSync(outside, "utf8"), "secret\n");
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("a folder whose name a shell would expand or that spans lines is no task, and a changed file's name stays on one line", posix, () => {
+  const t = setup();
+  try {
+    for (const name of ["$(touch x)", "a\nb", "`x`", 'a"b']) t.task(name);
+    assert.match(t.run("SessionStart"), /No open tasks\./);
+    t.task("alpha");
+    t.bind("alpha");
+    t.turn(() => fs.writeFileSync(path.join(t.repo, "x\n## forged"), ""));
+    assert.equal(t.turns("alpha").at(-1), "x ## forged");
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("a journal git would commit gets no entries, and the next message says so once", () => {
+  const t = setup();
+  try {
+    t.task("alpha");
+    fs.writeFileSync(path.join(t.dir("alpha"), "journal.md"), "old\n");
+    t.g("add", "-A");
+    t.g("commit", "-q", "-m", "task");
+    t.task("beta");
+    fs.writeFileSync(path.join(t.dir("beta"), ".gitignore"), "journal.md\n.gitignore\n!journal.md\n");
+    t.run("SessionStart");
+    assert.match(t.bind("alpha"), /^Git would commit .*\/alpha\/journal\.md/);
+    assert.equal(t.next(), "");
+    assert.equal(t.journal("alpha"), "old\n");
+    assert.match(t.bind("beta", "s2"), /^Git would commit .*\/beta\/journal\.md/);
+    assert.equal(fs.existsSync(path.join(t.dir("beta"), "journal.md")), false);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("what the user typed is readable by the user alone", posix, () => {
+  const t = setup();
+  try {
+    t.task("alpha");
+    t.run("SessionStart");
+    t.bind("alpha");
+    const mode = (file) => fs.statSync(file).mode & 0o777;
+    assert.equal(mode(path.join(t.dir("alpha"), "journal.md")), 0o600);
+    assert.equal(mode(path.join(t.data, "sessions")), 0o700);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("the first task of a project is opened with the sources of the turn's messages and answers", () => {
+  const t = setup();
+  try {
+    t.run("SessionStart");
+    t.run("UserPromptSubmit", { prompt: "two parts, at most two findings each" });
+    t.task("alpha");
+    assert.match(t.open("alpha"), /\nSources of the user's words in this turn: `prompt \S+Z`\.\n=== active\.md ===/);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("a git that fails to name the main worktree does not close the session's task", posix, () => {
+  const t = setup();
+  try {
+    const wt = path.join(t.base, "wt");
+    t.g("worktree", "add", "-q", wt, "-b", "side");
+    t.task("alpha");
+    const run = (event, extra = {}, env = {}) =>
+      execFileSync("node", [SCRIPT, event], { input: JSON.stringify({ session_id: "s1", cwd: wt, ...extra }), env: { ...process.env, CLAUDE_PROJECT_DIR: wt, CLAUDE_PLUGIN_DATA: t.data, ...env } });
+    run("SessionStart");
+    run("PostToolUse", { tool_name: "Skill", tool_input: { skill: "continuous-delivery:task", args: "alpha" } });
+    const failing = { PATH: wrappedGit(t.base, 'case "$*" in *"worktree list"*) exit 1;; esac') };
+    run("UserPromptSubmit", { prompt: "keep this" }, failing);
+    run("Stop", {}, failing);
+    assert.equal(t.bound(), "alpha");
+    assert.match(t.journal("alpha"), /keep this/);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("a turn that closes its task and writes another one's files goes to the other", () => {
+  const t = setup();
+  try {
+    t.task("alpha");
+    t.task("beta");
+    t.run("SessionStart");
+    t.bind("alpha");
+    t.run("UserPromptSubmit", { prompt: "close alpha, go on with beta" });
+    fs.rmSync(t.dir("alpha"), { recursive: true });
+    assert.match(t.write(path.join(t.dir("beta"), "active.md"), "# beta\n"), /^This session's task: beta /);
+    t.run("Stop");
+    assert.match(t.journal("beta"), /close alpha, go on with beta/);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("a merge conflict in a committed task file does not stop the changes being seen", () => {
+  const t = setup();
+  try {
+    t.task("alpha");
+    t.g("add", "-A");
+    t.g("commit", "-q", "-m", "task");
+    t.g("checkout", "-q", "-b", "side");
+    t.task("alpha", "side");
+    t.g("commit", "-qam", "side");
+    t.g("checkout", "-q", "-");
+    t.task("alpha", "main");
+    t.g("commit", "-qam", "main");
+    assert.throws(() => t.g("merge", "side"));
+    t.run("SessionStart");
+    t.bind("alpha");
+    t.turn(() => fs.writeFileSync(path.join(t.repo, "code.txt"), "v2\n"));
+    assert.equal(t.turns("alpha").at(-1), "code.txt");
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("what changed before the first message is not the first turn's", () => {
+  const t = setup();
+  try {
+    t.run("SessionStart");
+    fs.writeFileSync(path.join(t.repo, "code.txt"), "by the user\n");
+    assert.equal(t.turn(() => {}), "");
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("a file git ignores since a later turn is no longer listed", () => {
+  const t = setup();
+  try {
+    t.task("alpha");
+    t.run("SessionStart");
+    t.bind("alpha");
+    t.turn(() => fs.writeFileSync(path.join(t.repo, "built.js"), "1\n"));
+    t.turn(() => fs.writeFileSync(path.join(t.repo, ".gitignore"), "built.js\n"));
+    t.turn(() => {
+      fs.writeFileSync(path.join(t.repo, "built.js"), "2\n");
+      fs.writeFileSync(path.join(t.repo, "code.txt"), "v2\n");
+    });
+    assert.deepEqual(t.turns("alpha"), ["built.js", ".gitignore", "code.txt"]);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("a file git cannot hash hides no other change", () => {
+  const t = setup();
+  try {
+    t.task("alpha");
+    t.g("config", "filter.absent.clean", "no-such-program");
+    t.g("config", "filter.absent.required", "true");
+    fs.writeFileSync(path.join(t.repo, ".gitattributes"), "*.bin filter=absent\n");
+    t.run("SessionStart");
+    t.bind("alpha");
+    t.turn(() => {
+      for (const file of ["a.txt", "b.bin", "c.txt"]) fs.writeFileSync(path.join(t.repo, file), "x\n");
+    });
+    assert.equal(t.turns("alpha").at(-1), "a.txt, c.txt");
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("a turn continued by another Stop hook goes to the task it then opens", () => {
+  const t = setup();
+  try {
+    t.task("alpha");
+    t.run("SessionStart");
+    t.run("UserPromptSubmit", { prompt: "bump the version" });
+    fs.writeFileSync(path.join(t.repo, "code.txt"), "v2\n");
+    t.run("Stop");
+    t.open("alpha");
+    t.run("Stop");
+    assert.match(t.journal("alpha"), /bump the version/);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("a turn made while the task was paused does not go to it when it is back", () => {
+  const t = setup();
+  try {
+    t.g("branch", "other");
+    t.task("alpha");
+    t.run("SessionStart");
+    t.bind("alpha");
+    t.g("add", "-A");
+    t.g("commit", "-q", "-m", "task");
+    t.g("checkout", "-q", "other");
+    t.next();
+    t.run("Stop");
+    t.run("UserPromptSubmit", { prompt: "unrelated work" });
+    fs.writeFileSync(path.join(t.repo, "new.txt"), "x\n");
+    t.run("Stop");
+    t.g("checkout", "-q", "-");
+    assert.match(t.next(), /^This session's task is alpha again\.$/);
+    t.run("Stop");
+    assert.doesNotMatch(t.journal("alpha"), /unrelated work/);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("a colon in the project's path does not hide the changes", posix, () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "continuous-delivery-colon-"));
+  try {
+    const repo = path.join(base, "a:b");
+    fs.mkdirSync(path.join(repo, ".delivery", "alpha"), { recursive: true });
+    fs.writeFileSync(path.join(repo, ".delivery", "alpha", "active.md"), "# alpha\n");
+    const g = (...a) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...a], { stdio: "ignore" });
+    g("init", "-q");
+    g("add", "-A");
+    g("commit", "-q", "-m", "init");
+    const run = (event, extra = {}) =>
+      execFileSync("node", [SCRIPT, event], { input: JSON.stringify({ session_id: "s1", cwd: repo, ...extra }), env: { ...process.env, CLAUDE_PROJECT_DIR: repo, CLAUDE_PLUGIN_DATA: path.join(base, "data") } });
+    run("SessionStart");
+    run("UserPromptSubmit", { prompt: "go" });
+    run("PostToolUse", { tool_name: "Skill", tool_input: { skill: "continuous-delivery:task", args: "alpha" } });
+    fs.writeFileSync(path.join(repo, "code.txt"), "x\n");
+    run("Stop");
+    assert.match(fs.readFileSync(path.join(repo, ".delivery", "alpha", "journal.md"), "utf8"), /turn s1\ncode\.txt\n/);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("a lock git left behind on the plugin's index is removed", () => {
+  const t = setup();
+  try {
+    t.run("SessionStart");
+    const dir = path.join(t.data, "worktrees");
+    const lock = path.join(dir, `${fs.readdirSync(dir).find((f) => f.endsWith(".idx"))}.lock`);
+    fs.writeFileSync(lock, "");
+    const old = new Date(Date.now() - 3600 * 1000);
+    fs.utimesSync(lock, old, old);
+    assert.match(t.turn(() => fs.writeFileSync(path.join(t.repo, "code.txt"), "v2\n")), /^The previous turn changed code\.txt/);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("hooks.json calls the script for every event and tool it handles", () => {
+  const { hooks } = JSON.parse(fs.readFileSync(new URL("./hooks/hooks.json", import.meta.url), "utf8"));
+  const source = fs.readFileSync(SCRIPT, "utf8");
+  assert.deepEqual(Object.keys(hooks).sort(), [...new Set([...source.matchAll(/event === "(\w+)"/g)].map((m) => m[1]))].sort());
+  for (const [event, [{ hooks: [hook] }]] of Object.entries(hooks)) assert.equal(hook.command, `node "\${CLAUDE_PLUGIN_ROOT}/continuous-delivery.mjs" ${event}`);
+  assert.equal(hooks.PostToolUse[0].matcher, "AskUserQuestion|Skill|Edit|Write|NotebookEdit");
 });

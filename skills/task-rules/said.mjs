@@ -1,18 +1,35 @@
-// Prints what was said in the sessions that touched a task, the tool calls between messages and the tool
-// errors that recur across sessions: `node said.mjs <task>`.
+// Prints what was said in a task's sessions, the tool calls between messages and the tool errors that recur across
+// sessions: `node said.mjs <task folder> [name]`. The task's sessions are those its journal names. Without a journal, or
+// when a name is given, they are the sessions of the project and its worktrees whose folder, branch or files carry the
+// name, by default the task's.
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const task = process.argv[2];
-if (!task) {
-  console.error("usage: node said.mjs <task>");
+const [folder, name] = process.argv.slice(2);
+if (!folder) {
+  console.error("usage: node said.mjs <task folder> [name]");
   process.exit(2);
 }
 
-const escaped = task.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const touches = new RegExp(`"(file_path|cwd|gitBranch)":"[^"]*${escaped}`);
-const projects = path.join(os.homedir(), ".claude", "projects");
+const journal = path.join(folder, "journal.md");
+const headings = !name && fs.existsSync(journal) ? fs.readFileSync(journal, "utf8").matchAll(/^## \S+Z (?:prompt|answer|turn|compact) ([0-9a-f]{6})$/gm) : [];
+const ids = [...new Set([...headings].map((m) => m[1]))];
+
+const root = path.resolve(folder, "..", "..");
+const worktrees = () => {
+  try {
+    const list = execFileSync("git", ["-C", root, "worktree", "list", "--porcelain"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    return [...list.matchAll(/^worktree (.+)$/gm)].map((m) => path.resolve(m[1]));
+  } catch {
+    return [];
+  }
+};
+const inProject = ids.length > 0 ? [] : [root, ...worktrees()].flatMap((dir) => ['"', "/", "\\\\"].map((end) => `"cwd":${JSON.stringify(dir).slice(0, -1)}${end}`));
+const escaped = (name ?? path.basename(folder)).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const touches = new RegExp(`"(file_path|cwd|gitBranch)":"[^"]*(?<![\\p{L}\\p{N}_-])${escaped}(?![\\p{L}\\p{N}_-])`, "u");
+const projects = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), "projects");
 const files = fs.existsSync(projects)
   ? fs.readdirSync(projects, { withFileTypes: true }).filter((d) => d.isDirectory()).flatMap((d) =>
       fs.readdirSync(path.join(projects, d.name)).filter((f) => f.endsWith(".jsonl")).map((f) => path.join(projects, d.name, f)),
@@ -35,8 +52,15 @@ const entries = [];
 const toolOf = new Map();
 const failed = new Map();
 for (const file of files) {
-  const raw = fs.readFileSync(file, "utf8");
-  if (!touches.test(raw)) continue;
+  if (ids.length > 0 && !ids.some((id) => path.basename(file).startsWith(id))) continue;
+  let raw;
+  try {
+    raw = fs.readFileSync(file, "utf8");
+  } catch (e) {
+    console.error(`skipped ${file}: ${e.message}`);
+    continue;
+  }
+  if (ids.length === 0 && !(touches.test(raw) && inProject.some((cwd) => raw.includes(cwd)))) continue;
   for (const line of raw.split("\n")) {
     if (!line) continue;
     let e;
@@ -46,14 +70,14 @@ for (const file of files) {
       continue;
     }
     let who, said;
-    if (e.attachment?.type === "queued_command") [who, said] = ["user", e.attachment.prompt];
-    else if ((e.type === "user" || e.type === "assistant") && !e.isMeta && !e.isCompactSummary)
+    if (e?.attachment?.type === "queued_command") [who, said] = ["user", e.attachment.prompt];
+    else if ((e?.type === "user" || e?.type === "assistant") && !e.isMeta && !e.isCompactSummary)
       [who, said] = [e.type, e.toolUseResult?.answers ?? e.message?.content];
     else continue;
     let text, calls = [];
     if (Array.isArray(said)) {
       text = said.filter((b) => b?.text != null).map((b) => b.text).join(" ");
-      calls = said.filter((b) => b?.type === "tool_use").map((b) => ({ id: b.id, name: label(b) }));
+      calls = said.filter((b) => b?.type === "tool_use" && b.name).map((b) => ({ id: b.id, name: label(b) }));
       for (const b of said) {
         if (b?.type === "tool_use" && b.id) toolOf.set(b.id, b.name);
         if (b?.type !== "tool_result" || !b.is_error || !b.tool_use_id) continue;

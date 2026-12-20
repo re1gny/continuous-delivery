@@ -1,12 +1,11 @@
 {
   "name": "continuous-delivery",
-  "description": "The continuous-delivery Claude Code plugin, served from this folder.",
-  "owner": { "name": "owner" },
+  "description": "The continuous-delivery plugin for Claude Code.",
+  "owner": { "name": "Dmitrii Manshin", "url": "https://github.com/re1gny" },
   "plugins": [
     {
       "name": "continuous-delivery",
-      "source": "./",
-      "description": "Keeps each open task's state in .delivery/<task>/ so a later session can continue it."
+      "source": "./"
     }
   ]
 }
