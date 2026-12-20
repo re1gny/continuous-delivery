@@ -1020,3 +1020,59 @@ test("a state file written over the limit is noted at once and once per turn; a 
     t.cleanup();
   }
 });
+
+test("task-rules' said.mjs prints the task's messages and folds each run of tool calls into one steps line, in order, and errors that recur across sessions", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "continuous-delivery-said-"));
+  try {
+    const dir = path.join(home, ".claude", "projects", "p");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(home, ".claude", "projects", ".DS_Store"), "");
+    const line = (time, type, content, extra = {}) =>
+      JSON.stringify({ type, timestamp: `2026-01-01T00:00:0${time}Z`, sessionId: "abcdef12", cwd: "/r/.delivery/alpha", message: { content }, ...extra });
+    const use = (id, name, input = {}) => ({ type: "tool_use", id, name, input });
+    const review = (id) => use(id, "Agent", { description: "Independent review" });
+    const failed = (id, text) => [{ type: "tool_result", tool_use_id: id, is_error: true, content: text }];
+    fs.writeFileSync(path.join(dir, "s.jsonl"), [
+      line(1, "user", "review the plan"),
+      line(2, "assistant", [review("a")]),
+      line(3, "user", [{ type: "tool_result", content: "done" }]),
+      line(4, "assistant", [use("b", "Edit")]),
+      line(5, "assistant", [use("c", "Edit")]),
+      line(5, "user", failed("c", "Exit code 2\nFileNotFoundError: [Errno 2] No such file: '/tmp/a/1.png'")),
+      line(6, "assistant", [use("h", "Bash")]),
+      line(6, "user", failed("h", "Exit code 1\n7")),
+      line(6, "assistant", [review("d")]),
+      line(7, "assistant", [{ type: "text", text: "Two  findings" }]),
+      line(8, "user", "fix them", { isMeta: true }),
+      line(8, "user", [{ type: "text", text: "[Request interrupted by user for tool use]" }]),
+    ].join("\n"));
+    fs.writeFileSync(path.join(dir, "fork.jsonl"), [
+      line(2, "assistant", [review("a")]),
+      line(5, "assistant", [use("e", "Edit")], { sessionId: "zzzzzz99" }),
+      line(6, "user", failed("e", "Exit code 1\nFileNotFoundError: [Errno 2] No such file: '/tmp/b/22.png'"), { sessionId: "zzzzzz99" }),
+      line(8, "user", "<bash-input>git push origin main</bash-input><bash-stdout>done</bash-stdout>", { sessionId: "zzzzzz99" }),
+      line(9, "user", "<command-message>crit</command-message>\n<command-name>/crit</command-name>\n<command-args>plan.md</command-args>", { sessionId: "zzzzzz99" }),
+      line(9, "user", "<command-name>/effort</command-name>\n<command-message>effort</command-message>\n<command-args>high</command-args>", { sessionId: "zzzzzz99" }),
+      line(9, "assistant", [use("g", "Bash")], { sessionId: "zzzzzz99" }),
+      line(9, "user", failed("g", "Exit code 1\n42"), { sessionId: "zzzzzz99" }),
+    ].join("\n"));
+    fs.writeFileSync(path.join(dir, "other.jsonl"), line(1, "user", "unrelated").replace("alpha", "beta"));
+    const said = fileURLToPath(new URL("./skills/task-rules/said.mjs", import.meta.url));
+    const out = execFileSync("node", [said, "alpha"], { env: { ...process.env, HOME: home }, encoding: "utf8" });
+    assert.equal(out, [
+      "2026-01-01T00:00:01Z abcdef user: review the plan",
+      "2026-01-01T00:00:02Z abcdef steps: Agent: Independent review, Edit×2, Bash, Agent: Independent review",
+      `2026-01-01T00:00:05Z abcdef errors: 2× in abcdef zzzzzz: Edit: FileNotFoundError: [Errno 2] No such file: '/tmp/a/1.png' (${path.join(dir, "s.jsonl")})`,
+      "2026-01-01T00:00:05Z zzzzzz steps: Edit",
+      "2026-01-01T00:00:07Z abcdef assistant: Two findings",
+      "2026-01-01T00:00:08Z abcdef user: (interrupted)",
+      "2026-01-01T00:00:08Z zzzzzz user: ! git push origin main",
+      "2026-01-01T00:00:09Z zzzzzz steps: Bash",
+      "2026-01-01T00:00:09Z zzzzzz user: /crit plan.md",
+      "2026-01-01T00:00:09Z zzzzzz user: /effort high",
+      "",
+    ].join("\n"));
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
