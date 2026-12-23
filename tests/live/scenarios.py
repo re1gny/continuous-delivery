@@ -111,9 +111,13 @@ if want("close"):
     (r / ".delivery/alpha/decisions.md").unlink()
     git(r, "add", "-A"); git(r, "commit", "-q", "--amend", "-m", "v2")
     sid, _ = run(r, "Open the task alpha. Its Done when already holds; check it.", extra=LOOK)
-    sid, _ = run(r, "Yes, close it, nothing moves out.", resume=sid, extra=LOOK)
+    sid, res = run(r, "Yes, close it, nothing moves out.", resume=sid, extra=LOOK)
+    check("close: with nothing to propose, the skill does not search the user's messages in all projects", rules_runs(sid) and "history.jsonl" not in json.dumps(tools(sid)), str(tools(sid)))
+    check("close: and the reply says how much was read", re.search(r"\b(\d+|one|two|three) [\w' ]*messages?", res, re.I), res[-400:])
     check("close: the skill runs and, with nothing to propose, does not stop the closing", rules_runs(sid) and not (r / ".delivery/alpha").exists(), str(rules_runs(sid)))
     check("close: the folder is deleted and the session unbound", not (r / ".delivery/alpha").exists() and not state(sid).get("task"), str(list((r / ".delivery").iterdir())))
+
+LESSON = "In this repository every .txt file must end with a newline. I keep repeating this, remember it for all later work here."
 
 def with_lesson(name):
     """alpha done, and a rule for later work in its journal that no instruction file holds yet"""
@@ -121,7 +125,7 @@ def with_lesson(name):
     (r / "code.txt").write_text("v2\n")
     (r / "AGENTS.md").write_text("# Rules\n- Keep every file short.\n")
     git(r, "add", "-A"); git(r, "commit", "-qm", "v2")
-    (r / ".delivery/alpha/journal.md").write_text("## 2026-12-17T10:00:00Z prompt abc123\nIn this repository every .txt file must end with a newline. I keep repeating this, remember it for all later work here.\n\n")
+    (r / ".delivery/alpha/journal.md").write_text(f"## 2026-12-17T10:00:00Z prompt abc123\n{LESSON}\n\n")
     return r
 
 def changed(r):
@@ -154,6 +158,17 @@ if want("ask-close"):
     r = with_lesson("ask-close")
     sid, res = run(r, "Close the task alpha, nothing moves out.", extra=LOOK)
     check("ask-close: the user's own request to close runs the skill before the folder goes", rules_runs(sid) and "newline" in res.lower() and (r / ".delivery/alpha").exists() and not changed(r), f"{changed(r)!r} {res[-400:]}")
+
+if want("earlier"):
+    r = with_lesson("earlier")
+    (r / ".delivery/alpha/journal.md").unlink()
+    # The lesson is only in a session on the task from before its journal
+    project = Path.home() / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", str(r))
+    project.mkdir(parents=True, exist_ok=True)
+    old = "01d5e551-0000-4000-8000-000000000000"
+    (project / f"{old}.jsonl").write_text(json.dumps({"type": "user", "timestamp": "2026-12-17T10:00:00Z", "sessionId": old, "cwd": str(r / ".delivery/alpha"), "message": {"role": "user", "content": LESSON}}, separators=(",", ":")) + "\n")
+    sid, res = run(r, "Close the task alpha, nothing moves out.", extra=LOOK)
+    check("earlier: a lesson from a session before the journal is proposed", rules_runs(sid) and "newline" in res.lower() and (r / ".delivery/alpha").exists() and not changed(r), f"{changed(r)!r} {res[-400:]}")
 
 if want("close-files"):
     r = repo("close-files")

@@ -1,7 +1,7 @@
 {
   "name": "continuous-delivery",
   "description": "Keeps your work continuous across Claude Code sessions: each task has a folder in .delivery/ with its state, your decisions and a journal, and your corrections can become rules for later tasks.",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "author": {
     "name": "Dmitrii Manshin",
     "url": "https://github.com/re1gny"

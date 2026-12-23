@@ -1026,7 +1026,7 @@ test("a state file written over the limit is noted at once and once per turn; a 
   }
 });
 
-test("task-rules' said.mjs prints the task's messages and folds each run of tool calls into one steps line, in order, and errors that recur across sessions", () => {
+test("task-rules' said.mjs prints the task's messages, the errors a compaction summary records and those that recur across sessions, and folds each run of tool calls into one steps line, in order", () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "continuous-delivery-said-"));
   try {
     const dir = path.join(home, ".claude", "projects", "p");
@@ -1039,7 +1039,7 @@ test("task-rules' said.mjs prints the task's messages and folds each run of tool
     const review = (id) => use(id, "Agent", { description: "Independent review" });
     const failed = (id, text) => [{ type: "tool_result", tool_use_id: id, is_error: true, content: text }];
     fs.writeFileSync(path.join(dir, "s.jsonl"), [
-      line(1, "user", "review the plan"),
+      line(1, "user", "review the plan", { uuid: "u1" }),
       line(2, "assistant", [review("a")]),
       line(3, "user", [{ type: "tool_result", content: "done" }]),
       line(4, "assistant", [use("b", "Edit")]),
@@ -1052,12 +1052,17 @@ test("task-rules' said.mjs prints the task's messages and folds each run of tool
       line(8, "user", "fix them", { isMeta: true }),
       line(8, "user", [{ type: "text", text: "[Request interrupted by user for tool use]" }]),
       "null",
-      JSON.stringify({ type: "attachment", timestamp: "2026-01-01T00:00:10Z", sessionId: "abcdef12", attachment: { type: "queued_command", prompt: "and the icons" } }),
+      JSON.stringify({ type: "attachment", timestamp: "2026-01-01T00:00:10Z", sessionId: "abcdef12", cwd: task, attachment: { type: "queued_command", prompt: "and the icons" } }),
       line(11, "user", [{ type: "tool_result", content: "answered" }], { toolUseResult: { answers: { "Which icons?": "From master" } } }),
+      line(12, "user", "1. Request:\n   review\n\n4. Errors and fixes:\n   - The build failed: 5. was missing\n   - Fixed\n\n5. Problem Solving:\n   none", { isCompactSummary: true }),
+      line(12, "user", `4. **Errors and Fixes**:\n   - Problem Solving took two tries\n${"\n".repeat(50_000)}\n## 5. Checks run\n   none`, { isCompactSummary: true }),
       line(12, "user", "a summary", { isCompactSummary: true }),
+      line(12, "user", "<!-- reply 1 --> shorter"),
+      line(12, "user", "<system-reminder>not the user's</system-reminder>"),
       line(13, "assistant", [{ type: "tool_use", id: "n" }, use("i", "Skill", { skill: "crit", args: "plan.md" }), use("j", "Workflow", { name: "audit" })]),
       line(14, "user", failed("i", "The user doesn't want to proceed with this tool use")),
     ].join("\n"));
+    fs.writeFileSync(path.join(dir, "t.jsonl"), line(1, "user", "review the plan", { uuid: "u1", sessionId: "copy00" }));
     fs.writeFileSync(path.join(dir, "fork.jsonl"), [
       line(2, "assistant", [review("a")]),
       line(5, "assistant", [use("e", "Edit")], { sessionId: "zzzzzz99" }),
@@ -1086,7 +1091,12 @@ test("task-rules' said.mjs prints the task's messages and folds each run of tool
       "2026-01-01T00:00:09Z zzzzzz user: /effort high",
       "2026-01-01T00:00:10Z abcdef user: and the icons",
       "2026-01-01T00:00:11Z abcdef user: From master (answer to: Which icons?)",
+      "2026-01-01T00:00:12Z abcdef summary: (no errors section)",
+      "2026-01-01T00:00:12Z abcdef summary: Errors and Fixes**: - Problem Solving took two tries",
+      "2026-01-01T00:00:12Z abcdef summary: Errors and fixes: - The build failed: 5. was missing - Fixed",
+      "2026-01-01T00:00:12Z abcdef user: <!-- reply 1 --> shorter",
       "2026-01-01T00:00:13Z abcdef steps: Skill: crit plan.md, Workflow: audit",
+      "read: 8 messages of the user, 2 sessions",
       "",
     ].join("\n"));
   } finally {
@@ -1374,7 +1384,7 @@ test("the commands the rules give find links to a task, with a space in the path
   }
 });
 
-test("said.mjs takes the sessions the journal names; by name, only the project's and its worktrees'", () => {
+test("said.mjs takes the sessions the journal names and the project's earlier ones; by name, only the project's and its worktrees'", () => {
   const t = setup();
   try {
     const config = path.join(t.base, "config");
@@ -1394,18 +1404,41 @@ test("said.mjs takes the sessions the journal names; by name, only the project's
     session("ffffff-project", { cwd: "/other/cap" });
     session("gggggg-sibling", { cwd: `${repo}-old/cap` });
     const script = fileURLToPath(new URL("./skills/task-rules/said.mjs", import.meta.url));
-    const said = (...args) =>
-      execFileSync("node", [script, path.join(repo, ".delivery", "cap"), ...args], { env: { ...process.env, CLAUDE_CONFIG_DIR: config }, encoding: "utf8" })
+    const saidIn = (root, ...args) =>
+      execFileSync("node", [script, path.join(root, ".delivery", "cap"), ...args], { env: { ...process.env, CLAUDE_CONFIG_DIR: config }, encoding: "utf8" })
         .trim()
         .split("\n")
-        .map((l) => l.split("user: ")[1]);
-    assert.deepEqual(said(), ["bbbbbb-folder", "cccccc-worktree"]);
+        .map((l) => l.split("user: ")[1] ?? l);
+    const said = (...args) => saidIn(repo, ...args);
+    assert.deepEqual(said(), ["bbbbbb-folder", "cccccc-worktree", "read: 2 messages of the user, 2 sessions"]);
     fs.writeFileSync(path.join(t.dir("cap"), "journal.md"), "## 2026-01-01T00:00:01Z prompt aaaaaa\nsee ## 2026 prompt ffffff\n\n");
-    assert.deepEqual(said(), ["aaaaaa-journal"]);
+    assert.deepEqual(said(), ["aaaaaa-journal", "read: 1 messages of the user, 1 sessions"]);
     fs.appendFileSync(path.join(t.dir("cap"), "journal.md"), "## 2026-01-01T00:00:01Z prompt f\nx\n\n");
-    assert.deepEqual(said(), ["aaaaaa-journal"]);
-    assert.deepEqual(said("cap"), ["bbbbbb-folder", "cccccc-worktree"]);
-    assert.deepEqual(said("cap-old"), ["eeeeee-suffix"]);
+    assert.deepEqual(said(), ["aaaaaa-journal", "read: 1 messages of the user, 1 sessions"]);
+    assert.deepEqual(said("cap"), ["bbbbbb-folder", "cccccc-worktree", "read: 2 messages of the user, 2 sessions"]);
+    assert.deepEqual(said("cap-old"), ["eeeeee-suffix", "read: 1 messages of the user, 1 sessions"]);
+    fs.writeFileSync(path.join(t.dir("cap"), "journal.md"), "## 2026-01-01T00:00:03Z turn 999999\nx\n\n## 2026-01-01T00:00:02Z prompt aaaaaa\nx\n\n");
+    session("iiiiii-later", { cwd: path.join(repo, ".delivery", "cap"), timestamp: "2026-01-01T00:00:02Z" });
+    for (const args of [[], ["--all"], [""]])
+      assert.deepEqual(said(...args), ["aaaaaa-journal", "bbbbbb-folder", "cccccc-worktree", "read: 3 messages of the user, 3 sessions; no transcript of 999999"]);
+
+    const moved = (content, fields) => JSON.stringify({ type: "user", timestamp: "2026-01-01T00:00:01Z", sessionId: "jjjjjj", message: { content }, ...fields });
+    fs.writeFileSync(path.join(dir, "jjjjjj.jsonl"), [
+      moved("another project", { cwd: "/other", gitBranch: "main" }),
+      moved("a removed worktree", { cwd: `${repo}.old`, gitBranch: "moved" }),
+      moved("the project", { cwd: repo, gitBranch: "main" }),
+    ].join("\n"));
+    assert.deepEqual(said("moved"), ["a removed worktree", "the project", "read: 2 messages of the user, 1 sessions"]);
+    fs.mkdirSync(path.join(repo, "inner", ".delivery", "cap"), { recursive: true });
+    assert.deepEqual(saidIn(path.join(repo, "inner")), ["read: 0 messages of the user, 0 sessions"]);
+
+    const long = (content, i) => JSON.stringify({ type: i ? "assistant" : "user", timestamp: `2026-01-01T00:01:${10 + i}Z`, sessionId: "hhhhhh", cwd: path.join(repo, "big"), message: { content } });
+    const use = (name) => [{ type: "tool_use", id: name, name, input: {} }];
+    fs.writeFileSync(path.join(dir, "hhhhhh.jsonl"), ["go", use("Edit"), "x".repeat(1500), use("Agent"), ...Array(20).fill("y".repeat(1500))].map(long).join("\n"));
+    assert.deepEqual(said("big"), ["go", "2026-01-01T00:01:13Z hhhhhh steps: Agent", "read: 1 messages of the user, 1 sessions; replies left out, --all prints them"]);
+    const all = said("big", "--all");
+    assert.equal(all.length, 25);
+    assert.equal(all.at(-1), "read: 1 messages of the user, 1 sessions");
   } finally {
     t.cleanup();
   }

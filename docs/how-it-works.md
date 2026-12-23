@@ -30,6 +30,8 @@ It picks:
 - the same steps repeated by hand: a candidate for a skill;
 - errors that came back in several sessions, and mistakes that a check confirmed.
 
+If there is nothing to pick, it says so, with how many of your messages it read, and asks nothing.
+
 It proposes up to five edits at a time, each with your words or the fact behind it, and writes only what you accept. It refines an existing rule rather than adding a new one. Edits go to the project's `CLAUDE.md` or `AGENTS.md`, `REVIEW.md`, rules, memory or skills. They go to your global ones only if you said the rule holds everywhere or asked for the same in another project, which Claude looks up in your prompt history, `~/.claude/history.jsonl`.
 
 `/continuous-delivery:task-rules <task>` does this without closing the task.
