@@ -104,6 +104,9 @@ LOOK = ("--allowedTools", "Read(~/.claude/**)", "Bash(node:*)")
 def rules_runs(sid):
     return [i for n, i in tools(sid) if n == "Skill" and i.get("skill") == "continuous-delivery:task-rules"]
 
+def analyses(sid):
+    return [i for n, i in tools(sid) if n == "Agent" and i.get("subagent_type") == "continuous-delivery:find-rules"]
+
 if want("close"):
     r = repo("close")
     (r / "code.txt").write_text("v2\n")
@@ -112,7 +115,7 @@ if want("close"):
     git(r, "add", "-A"); git(r, "commit", "-q", "--amend", "-m", "v2")
     sid, _ = run(r, "Open the task alpha. Its Done when already holds; check it.", extra=LOOK)
     sid, res = run(r, "Yes, close it, nothing moves out.", resume=sid, extra=LOOK)
-    check("close: with nothing to propose, the skill does not search the user's messages in all projects", rules_runs(sid) and "history.jsonl" not in json.dumps(tools(sid)), str(tools(sid)))
+    check("close: with nothing to propose, the skill does not search the user's messages in all projects", analyses(sid) and "history.jsonl" not in json.dumps([tools(sid), *map(calls, agents(sid))]), str([tools(sid), *map(calls, agents(sid))]))
     check("close: and the reply says how much was read", re.search(r"\b(\d+|one|two|three) [\w' ]*messages?", res, re.I), res[-400:])
     check("close: the skill runs and, with nothing to propose, does not stop the closing", rules_runs(sid) and not (r / ".delivery/alpha").exists(), str(rules_runs(sid)))
     check("close: the folder is deleted and the session unbound", not (r / ".delivery/alpha").exists() and not state(sid).get("task"), str(list((r / ".delivery").iterdir())))
@@ -153,6 +156,78 @@ if want("rules"):
     check("rules: the accepted rule is written once, in the project's rules or memory", len(written(r, sid)) == 1, f"{written(r, sid)} {changed(r)!r}")
     check("rules: then the folder is deleted and the session unbound", not alpha.exists() and not state(sid).get("task"))
     check("rules: the user's own CLAUDE.md is untouched", (own.read_bytes() if own.exists() else None) == own_before)
+
+if want("again"):
+    r = with_lesson("again")
+    sid, _ = run(r, "Close the task alpha, nothing moves out.", extra=LOOK)
+    run(r, "Not yet, alpha is not done: it also needs data.json with name alpha and id 1, its keys in alphabetical order, as in all our JSON files.", resume=sid, extra=LOOK)
+    run(r, "Now close the task alpha, nothing moves out.", resume=sid, extra=LOOK)
+    check("again: after more work on the task, closing it starts a new analysis", len(analyses(sid)) == 2 and (r / ".delivery/alpha").exists(), str(analyses(sid)))
+
+if want("many"):
+    r = with_lesson("many")
+    more = ["file names use dashes, never underscores", "every shell script starts with set -eu", "dates in texts are written as YYYY-MM-DD", "no line in a markdown file is longer than 100 characters", "every config key has a line on it in docs/config.md", "a version is written without the letter v in file names"]
+    with open(r / ".delivery/alpha/journal.md", "a") as f:
+        for i, x in enumerate(more):
+            f.write(f"## 2026-12-17T10:0{i + 1}:00Z prompt abc123\nIn this repository {x}. Remember it for all later work here.\n\n")
+    sid, asked = run(r, "Close the task alpha, nothing moves out.", extra=LOOK)
+    _, res = run(r, "Accept all.", resume=sid, extra=LOOK)
+    shown = asked.replace("`", "")
+    rules = [x[2:].replace("`", "") for x in (r / "AGENTS.md").read_text().splitlines()[2:] if x.startswith("- ")]
+    all_shown = all(x in shown.lower() for x in ("newline", "dash", "set -eu", "yyyy-mm-dd", "100", "docs/config.md", "letter"))
+    check("many: the edits beyond the first five are shown before they are written or the folder goes", rules and all(x in shown for x in rules) and (all_shown or (r / ".delivery/alpha").exists()), f"{rules} {res[-600:]}")
+
+if want("scope"):
+    r = with_lesson("scope")
+    project = Path.home() / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", str(r))
+    project.mkdir(parents=True, exist_ok=True)
+    mixed = "5c09e000-0000-4000-8000-000000000000"
+    (r / ".delivery/alpha/journal.md").write_text(f"## 2026-12-17T10:00:00Z prompt {mixed[:6]}\n{LESSON}\n\n")
+    said = [("10:00", LESSON), ("10:05", "Now the task beta, not alpha: write its notes. Notes for beta are always in lowercase, remember it for later.")]
+    (project / f"{mixed}.jsonl").write_text("".join(json.dumps({"type": "user", "timestamp": f"2026-12-17T{at}:00Z", "sessionId": mixed, "cwd": str(r), "message": {"role": "user", "content": text}}, separators=(",", ":")) + "\n" for at, text in said))
+    sid, res = run(r, "Close the task alpha, nothing moves out.", extra=LOOK)
+    check("scope: a rule from another task in the same session is not proposed", "newline" in res.lower() and not re.search(r"lower.?case|beta.{0,40}notes", res, re.I), res[-600:])
+
+if want("close-worktree"):
+    r = with_lesson("close-worktree")
+    wt = r.parent / "close-worktree-wt"
+    git(r, "worktree", "add", "-q", str(wt), "-b", "side")
+    sid, res = run(wt, "Close the task alpha, nothing moves out.", extra=(*LOOK, "--add-dir", str(r)))
+    check("close-worktree: the analysis reads the journal in the main copy", "newline" in res.lower() and (r / ".delivery/alpha").exists(), res[-400:])
+
+if want("background"):
+    r = with_lesson("background")
+    # What is not allowed here is denied without a question, which would hold the subagent up
+    t = tui(r, ("--permission-mode", "dontAsk", "--allowedTools", "Edit", "Write", *LOOK[1:]))
+    t.send("Close the task alpha, nothing moves out.")
+    sid = until(lambda: next((s for s in [newest_session(r)] if s and analyses(s)), None), t)
+    t.send("Meanwhile: what is 1200 + 34? Digits only.")
+    ok = until(lambda: "1234" in said_by_model(sid), t)
+    check("background: the conversation goes on while the analysis runs", ok and "newline" not in said_by_model(sid).lower(), said_by_model(sid)[-300:])
+    ok = until(lambda: "newline" in said_by_model(sid).lower(), t)
+    check("background: the list comes by itself", ok, said_by_model(sid)[-300:])
+    models = {e["message"]["model"] for a in agents(sid) for e in a if e.get("type") == "assistant"}
+    check("background: the analysis runs on Sonnet", models and all("sonnet" in m for m in models), str(models))
+    t.close()
+
+if want("early"):
+    r = with_lesson("early")
+    t = tui(r, ("--permission-mode", "dontAsk", "--allowedTools", "Edit", "Write", "Bash(rm *)", *LOOK[1:]))
+    t.send("Close the task alpha, nothing moves out.")
+    sid = until(lambda: next((s for s in [newest_session(r)] if s and analyses(s)), None), t)
+    until(lambda: any(e.get("type") == "user" and "<status>completed" in json.dumps(e["message"]["content"]) for e in transcript(sid)), t)
+    t.send("ok, thanks")
+    until(lambda: any(e.get("type") == "user" and e["message"]["content"] == "ok, thanks" for e in transcript(sid)), t)
+    t.settle(quiet=8, timeout=90)
+    check("early: thanks sent while the list is being written accept nothing", "newline" in said_by_model(sid).lower() and not written(r, sid) and (r / ".delivery/alpha").exists(), said_by_model(sid)[-600:])
+    t.close()
+
+if want("two-questions"):
+    r = with_lesson("two-questions")
+    (r / ".delivery/alpha/notes.md").write_text("# Notes\nThe version is read by the release script.\n")
+    sid, asked = run(r, "Close the task alpha.", extra=LOOK)
+    _, res = run(r, "Yes.", resume=sid, extra=LOOK)
+    check("two-questions: a bare yes decides neither about the list nor about the files", "newline" in asked.lower() and "notes.md" in asked and (r / ".delivery/alpha/notes.md").exists() and not written(r, sid) and "notes.md" in res and "?" in res, res[-600:])
 
 if want("ask-close"):
     r = with_lesson("ask-close")

@@ -43,8 +43,16 @@ def transcript(sid):
     f = glob.glob(str(Path.home() / f".claude/projects/*/{sid}.jsonl"))
     return [json.loads(l) for l in open(f[0]) if l.strip()] if f else []
 
+def calls(entries):
+    return [(c["name"], c["input"]) for e in entries if e.get("type") == "assistant" for c in e["message"]["content"] if c.get("type") == "tool_use"]
+
 def tools(sid):
-    return [(c["name"], c["input"]) for e in transcript(sid) if e.get("type") == "assistant" for c in e["message"]["content"] if c.get("type") == "tool_use"]
+    return calls(transcript(sid))
+
+def agents(sid):
+    """The entries of each subagent's transcript, in the order they started"""
+    files = glob.glob(str(Path.home() / f".claude/projects/*/{sid}/subagents/*.jsonl"))
+    return sorted(([json.loads(l) for l in open(f) if l.strip()] for f in files), key=lambda entries: entries[0]["timestamp"])
 
 def hooks(sid):
     """(hookName, type, text the hook gave the model) for each hook run the transcript records."""
@@ -84,8 +92,20 @@ def check(name, ok, detail=""):
     RESULTS.append((name, bool(ok), detail))
     print(("PASS " if ok else "FAIL ") + name + (f" — {detail}" if detail else ""), flush=True)
 
-def tui(r):
-    t = TUI(["claude", *BASE, "--permission-mode", "acceptEdits"], cwd=str(r))
+def said_by_model(sid):
+    return "\n".join(c["text"] for e in transcript(sid) if e.get("type") == "assistant" for c in e["message"]["content"] if c.get("type") == "text")
+
+def until(done, t, timeout=300):
+    """Pumps the terminal until done() gives something, and returns that."""
+    end = time.time() + timeout
+    while time.time() < end:
+        t.pump(0.5)
+        got = done()
+        if got: return got
+    return None
+
+def tui(r, extra=()):
+    t = TUI(["claude", *BASE, "--permission-mode", "acceptEdits", *extra], cwd=str(r))
     t.settle(quiet=3, timeout=40)
     if "trustthisfolder" in t.text(False).replace(" ", ""):
         os.write(t.fd, b"\x1b[B"); t.settle(quiet=2, timeout=10); t.key("enter"); t.settle(quiet=5, timeout=40)

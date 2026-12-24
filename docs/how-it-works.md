@@ -1,6 +1,6 @@
 # How it works
 
-The plugin gives Claude instructions for keeping tasks, two skills, and hooks that run a local script. Claude writes `active.md` and `decisions.md`; the hooks write `journal.md` and never touch the other two.
+The plugin gives Claude instructions for keeping tasks, two skills, an agent, and hooks that run a local script. Claude writes `active.md` and `decisions.md`; the hooks write `journal.md` and never touch the other two.
 
 A turn, below, is one message of yours and everything Claude does in reply.
 
@@ -22,7 +22,7 @@ If the task's folder is renamed, the session follows it. On a branch without the
 
 ## How a task becomes rules
 
-When a task is closed, the `task-rules` skill goes through its journal and the transcripts of its sessions and looks for what will come up again. The journal names the sessions. For work the journal does not cover, it takes the sessions of this project and its worktrees whose folder, branch or files carry the task's name.
+When a task is closed, the `task-rules` skill starts the `find-rules` agent, which goes through the task's journal and the transcripts of its sessions and looks for what will come up again. It works in the background, on Sonnet, so you can go on with something else; the list comes when it is ready. In the default permission mode Claude Code asks you about its commands meanwhile; "don't ask again for: node *" would allow every node command in this project. The journal names the sessions. For work the journal does not cover, it takes the sessions of this project and its worktrees whose folder, branch or files carry the task's name.
 
 It picks:
 
@@ -30,9 +30,11 @@ It picks:
 - the same steps repeated by hand: a candidate for a skill;
 - errors that came back in several sessions, and mistakes that a check confirmed.
 
+Only the work on this task counts. Other work in the same sessions, other sessions and your rules are read to understand it, not to propose more.
+
 If there is nothing to pick, it says so, with how many of your messages it read, and asks nothing.
 
-It proposes up to five edits at a time, each with your words or the fact behind it, and writes only what you accept. It refines an existing rule rather than adding a new one. Edits go to the project's `CLAUDE.md` or `AGENTS.md`, `REVIEW.md`, rules, memory or skills. They go to your global ones only if you said the rule holds everywhere or asked for the same in another project, which Claude looks up in your prompt history, `~/.claude/history.jsonl`.
+Claude proposes up to five edits at a time, each with your words or the fact behind it, and writes only what you accept. It refines an existing rule rather than adding a new one. Edits go to the project's `CLAUDE.md` or `AGENTS.md`, `REVIEW.md`, rules, memory or skills. They go to your global ones only if you said the rule holds everywhere or asked for the same in another project, which Claude looks up in your prompt history, `~/.claude/history.jsonl`.
 
 `/continuous-delivery:task-rules <task>` does this without closing the task.
 
@@ -89,7 +91,8 @@ This also deletes the plugin's data folder. Your `.delivery/` folders stay.
 |---|---|
 | `process.md` | The instructions every session starts with |
 | `skills/task` | Opens a task. Claude calls it, or you type `/continuous-delivery:task <task>`; `none` leaves the task |
-| `skills/task-rules` | Proposes rules and skills from a task's history |
+| `skills/task-rules` | Proposes rules and skills from a task's history, and writes the ones you accept |
+| `agents/find-rules.md` | Finds them: the analysis that `task-rules` starts |
 | `skills/task-rules/said.mjs` | Prints what was said in the task's sessions, from Claude Code's local transcripts |
 | `hooks/hooks.json` | Which hooks call the script |
 | `continuous-delivery.mjs` | The script the hooks run |
